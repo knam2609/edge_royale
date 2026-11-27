@@ -349,6 +349,21 @@ candidate campaign's selected run is its only promotable output (below).
     - The response delay runs from the threat to the first strong or partial counter.
   - Giant plays into an answer: for each candidate Giant play, the opponent's hand and elixir in the state the candidate decided on. An affordable strong answer is Mini PEKKA, Goblins or Musketeer in hand with enough elixir. An affordable answer also counts Archers and Knight. The mean counter credit uses R's rule.
   - Checkpoints: the candidate's v2 potential parts at 60 s and 120 s (ticks 1200 and 2400, after the step, if the game is still in progress). These are Φ_v1, M (before the phase factor), T, R (weight 0, reported), S and the weighted position sum, each ours − theirs, in elixir units except Φ_v1. Reported as mean and p05/p50/p95, with the number of games still in progress. This is the checkpoint convention of the reward data checks.
+- Playstyle diagnostics v2 (`edger_v2_playstyle_diagnostics_v2`, since
+  November 28, 2026) measure the owner's three play-test findings on live c3
+  (no Giant or spells when they would pay, stacked troops, the same play every
+  game). They were set before any training change. Every v1 field is kept.
+  Each per-game record carries `schema_version`, and a summary of only older
+  records reports schema v1 with `samples`, `sides` and `diversity` null. A
+  mixture of v1 and v2 records is refused. The fields below are reported for
+  each side, `candidate` and `opponent`. The opponent is a reference, measured
+  the same way in the same games.
+  - Samples: the state after the step of every tick that is a multiple of 20 (once a second), while the game is in progress.
+  - Hand share: the share of samples at which each card is in the side's hand. A card the side never plays stays in hand at every sample, where a card in an even eight-card cycle would show about 0.5.
+  - Spell exposure (stacking): at each sample, the best Arrows and the best Fireball the other side could cast on this side's living troops, over all 576 tile centres. A troop is hit when its centre is within the radius, as in the engine. A troop's value is its card's cost per unit (Archers 1.5, Goblins 0.5) times min(hp, troop damage) / max hp. Towers are left out. Reported as the mean best value (elixir), the mean of the most troops one cast reaches (a separate maximum), and the share of samples whose best value is at least the spell's cost (a profitable target), with that share's spread per game.
+  - Opportunities (Arrows, Fireball, Giant): a sample at which the side holds the card with elixir ≥ its cost and the card has a target. For a spell, the target is a profitable target among the other side's troops or a living enemy tower with hp ≤ the spell's tower damage; lethal samples are also counted on their own. For Giant, the target condition is that the other side cannot afford a strong Giant answer. An opportunity is taken when the side plays that card at a later tick within 100 ticks (5 s). Windows that run past the game's end are censored and left out. Reported as counts, the share of samples, and the taken share.
+  - Spell casts: every landed cast (`spell_impact`) with the living troops it hit, the troops it killed, their value (as above, at their hp when the spell landed) and its tower damage. The opponent's casts are the spell value the candidate concedes, per cast.
+  - Diversity (candidate only): every candidate play in the canonical frame of the v2 observation (blue mirrored through the board centre). Reported: distinct values, the modal value and its share across games for the first play (card and tile), the first three cards, and the first three plays; per card, plays, distinct tiles, tile entropy (bits) and the modal tile's share; and the share of troop plays in the west lane (canonical x < 9), overall, for each game's first troop play, and spread per game.
 - `convert-collection --collection <collection.json> [--headers <dir>]
   --store <dir> --manifest-out <file> [--report-out <file>]` (since November
   7, 2026) turns one train-arm collection into production

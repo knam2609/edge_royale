@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { EDGER_POLICY_MODEL } from "../src/ai/generated/edgerPolicyCurrent.js";
 import { createEdgerV2BootstrapModel, validateEdgerV2PolicyModel } from "../src/ai/v2/policy.js";
 import { getMatchPhase } from "../src/sim/config.js";
-import { createProductionEngine } from "../src/sim/productionMatch.js";
+import { DEFAULT_DECK } from "../src/sim/cards.js";
+import { createProductionArena, createProductionEngine } from "../src/sim/productionMatch.js";
 import { createRng } from "../src/sim/random.js";
 import { CARD_STATS } from "../src/sim/stats.js";
 import {
   EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA,
+  EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V1,
   PLAYSTYLE_CHECKPOINT_TERMS,
+  arenaTileCentres,
+  bestSpellCast,
   createPlaystyleTracker,
   emptyPlaystyleStats,
   finishPlaystyle,
@@ -81,8 +86,12 @@ function recount(match) {
   const giantContexts = [];
   const handAfter = new Map();
   const checkpoints = { "60s": null, "120s": null };
+  const sides = { candidate, opponent };
+  const v2 = recountV2Start();
   while (!engine.getMatchResult()) {
     const tick = engine.state.tick + 1;
+    const hpBefore = new Map(engine.state.entities.map((entity) => [entity.id, entity.hp]));
+    const eventsBefore = engine.state.replay.events.length;
     if (engine.state.elixir[candidate].elixir >= 10) {
       capped[getMatchPhase({ tick, isOvertime: engine.state.isOvertime })] += 1;
     }
@@ -100,6 +109,7 @@ function recount(match) {
     if (threatTicks.has(tick)) {
       handAfter.set(tick, engine.getHand(candidate));
     }
+    recountV2Step(v2, engine, sides, hpBefore, engine.state.replay.events.slice(eventsBefore));
     const label = { 1200: "60s", 2400: "120s" }[tick];
     if (label && !engine.getMatchResult()) {
       const parts = potentialForActor(engine, candidate, EDGER_REWARD_VERSIONS.V2);
@@ -145,25 +155,167 @@ function recount(match) {
     giant.into_affordable_answer += strong || affordable(context, EDGER_REWARD_V2_COUNTERS.giant.partial) ? 1 : 0;
     giant.opponent_counter_credit_sum += counterCredit(context, "giant");
   }
+  recountV2Finish(v2, expected, match, sides);
   return expected;
 }
 
+// The v2 fields, recounted with brute force over every tile centre of the
+// 18x32 board and offline response windows.
+const CENTRES = Array.from({ length: 32 * 18 }, (_, index) => ({ x: (index % 18) + 0.5, y: Math.floor(index / 18) + 0.5 }));
+
+function unitValue(entity, hp, spell) {
+  const card = CARD_STATS[entity.cardId];
+  return (card.cost / card.spawn_count) * Math.min(hp, spell.troop_damage) / entity.maxHp;
+}
+
+function bruteBestCast(entities, team, spell) {
+  const troops = entities.filter((entity) => entity.team === team && entity.entity_type === "troop" && entity.hp > 0);
+  let value = 0;
+  let count = 0;
+  for (const centre of CENTRES) {
+    const hit = troops.filter((troop) =>
+      (troop.x - centre.x) * (troop.x - centre.x) + (troop.y - centre.y) * (troop.y - centre.y) <= spell.radius_tiles * spell.radius_tiles);
+    value = Math.max(value, hit.reduce((total, troop) => total + unitValue(troop, troop.hp, spell), 0));
+    count = Math.max(count, hit.length);
+  }
+  return { value, troops: count };
+}
+
+function recountV2Start() {
+  return {
+    samples: 0,
+    sides: { candidate: emptySide(), opponent: emptySide() },
+    openings: { candidate: [], opponent: [] },
+    plays: { candidate: [], opponent: [] },
+    candidatePlays: [],
+  };
+}
+
+function emptySide() {
+  return emptyPlaystyleStats().sides.candidate;
+}
+
+function recountV2Step(v2, engine, sides, hpBefore, events) {
+  const state = engine.state;
+  const working = new Map(hpBefore);
+  for (const event of events) {
+    if (event.type === "card_played") {
+      const side = event.actor === sides.candidate ? "candidate" : "opponent";
+      v2.plays[side].push(event);
+      if (side === "candidate") {
+        v2.candidatePlays.push(event.actor === "blue"
+          ? [event.tick, event.card_id, 18 - event.x, 32 - event.y]
+          : [event.tick, event.card_id, event.x, event.y]);
+      }
+    } else if (event.type === "spell_impact") {
+      const side = event.actor === sides.candidate ? "candidate" : "opponent";
+      const spell = CARD_STATS[event.source_spell];
+      const casts = v2.sides[side].casts[event.source_spell];
+      casts.casts += 1;
+      for (const id of event.impacted_entity_ids) {
+        const entity = state.entities.find((item) => item.id === id);
+        const hp = working.has(id) ? working.get(id) : entity.maxHp;
+        if (hp <= 0) {
+          continue;
+        }
+        const damage = entity.entity_type === "tower" ? spell.tower_damage : spell.troop_damage;
+        if (entity.entity_type === "tower") {
+          casts.tower_damage += Math.min(hp, damage);
+        } else {
+          casts.troops_hit += 1;
+          casts.troops_killed += hp <= damage ? 1 : 0;
+          casts.troop_value += unitValue(entity, hp, spell);
+        }
+        working.set(id, Math.max(0, hp - damage));
+      }
+    }
+  }
+  if (engine.getMatchResult() || state.tick % 20 !== 0) {
+    return;
+  }
+  v2.samples += 1;
+  const best = {};
+  for (const side of ["candidate", "opponent"]) {
+    best[side] = {
+      arrows: bruteBestCast(state.entities, sides[side], CARD_STATS.arrows),
+      fireball: bruteBestCast(state.entities, sides[side], CARD_STATS.fireball),
+    };
+  }
+  for (const side of ["candidate", "opponent"]) {
+    const other = side === "candidate" ? "opponent" : "candidate";
+    const counts = v2.sides[side];
+    const hand = engine.getHand(sides[side]);
+    const elixir = state.elixir[sides[side]].elixir;
+    for (const cardId of hand) {
+      counts.hand_samples[cardId] += 1;
+    }
+    for (const spellId of ["arrows", "fireball"]) {
+      counts.exposure[spellId].value_sum += best[side][spellId].value;
+      counts.exposure[spellId].max_troops_sum += best[side][spellId].troops;
+      counts.exposure[spellId].profitable_samples += best[side][spellId].value >= CARD_STATS[spellId].cost ? 1 : 0;
+      if (hand.includes(spellId) && elixir >= CARD_STATS[spellId].cost) {
+        const lethal = state.entities.some((entity) => entity.team === sides[other] && entity.entity_type === "tower" &&
+          entity.hp > 0 && entity.hp <= CARD_STATS[spellId].tower_damage);
+        if (lethal || best[other][spellId].value >= CARD_STATS[spellId].cost) {
+          v2.openings[side].push({ card: spellId, tick: state.tick, lethal });
+        }
+      }
+    }
+    if (hand.includes("giant") && elixir >= CARD_STATS.giant.cost &&
+        !affordable({ hand: engine.getHand(sides[other]), elixir: state.elixir[sides[other]].elixir }, EDGER_REWARD_V2_COUNTERS.giant.strong)) {
+      v2.openings[side].push({ card: "giant", tick: state.tick, lethal: false });
+    }
+  }
+}
+
+function recountV2Finish(v2, expected, match, sides) {
+  expected.samples = v2.samples;
+  expected.plays = v2.candidatePlays;
+  for (const side of ["candidate", "opponent"]) {
+    const counts = v2.sides[side];
+    for (const opening of v2.openings[side]) {
+      const target = counts.opportunities[opening.card];
+      if (opening.tick + WINDOW > match.tick) {
+        target.censored += 1;
+        continue;
+      }
+      const taken = v2.plays[side].some((play) =>
+        play.card_id === opening.card && play.tick > opening.tick && play.tick <= opening.tick + WINDOW);
+      target.opportunities += 1;
+      target.taken += taken ? 1 : 0;
+      if (opening.lethal) {
+        target.lethal += 1;
+        target.lethal_taken += taken ? 1 : 0;
+      }
+    }
+    expected.sides[side] = counts;
+  }
+}
+
 test("match playstyle diagnostics equal an independent recount from the replay", () => {
-  const coverage = { strong: 0, partial: 0, other: 0, none: 0, censored: 0, giant: 0, affordable: 0, unaffordable: 0, capped: 0, at60: 0, at120: 0 };
+  const coverage = {
+    strong: 0, partial: 0, other: 0, none: 0, censored: 0, giant: 0, affordable: 0, unaffordable: 0, capped: 0, at60: 0, at120: 0,
+    candidate_casts: 0, candidate_profitable: 0, candidate_taken: 0, candidate_missed: 0,
+    opponent_casts: 0, opponent_profitable: 0, opponent_taken: 0, opponent_missed: 0,
+    tower_damage: 0, plays: 0, kills: 0,
+  };
   const games = [
     [20261111, "blue", "edger_heuristic", 31],
     [20261112, "red", "aggressive", 32],
     [20261113, "blue", "defender", 33],
     [20261114, "red", "random", 34, 4],
+    // Live c3 stacks troops the heuristic spells, so spells kill troops.
+    [20261115, "red", "edger_heuristic", "live"],
   ];
   for (const [seed, candidateActor, opponentBotId, modelSeed, passBias = 0] of games) {
+    const live = modelSeed === "live";
     const match = runEdgerV2CadenceMatch({
       seed,
       candidateActor,
-      model: randomModel(modelSeed, { passBias }),
+      model: live ? EDGER_POLICY_MODEL : randomModel(modelSeed, { passBias }),
       cadence: EDGER_V2_CADENCES.LEARNED,
       opponentBotId,
-      mode: "sample",
+      mode: live ? "deterministic" : "sample",
       returnReplay: true,
     });
     const stats = match.stats.playstyle_diagnostics;
@@ -182,6 +334,21 @@ test("match playstyle diagnostics equal an independent recount from the replay",
     coverage.capped += match.stats.full_elixir_ticks;
     coverage.at60 += stats.checkpoints["60s"] ? 1 : 0;
     coverage.at120 += stats.checkpoints["120s"] ? 1 : 0;
+    for (const side of ["candidate", "opponent"]) {
+      const sideStats = stats.sides[side];
+      for (const spellId of ["arrows", "fireball"]) {
+        coverage[`${side}_casts`] += sideStats.casts[spellId].casts;
+        coverage.kills += sideStats.casts[spellId].troops_killed;
+        coverage[`${side}_profitable`] += sideStats.exposure[spellId].profitable_samples;
+      }
+      for (const cardId of ["arrows", "fireball", "giant"]) {
+        const counts = sideStats.opportunities[cardId];
+        coverage[`${side}_taken`] += counts.taken;
+        coverage[`${side}_missed`] += counts.opportunities - counts.taken;
+      }
+      coverage.tower_damage += sideStats.casts.arrows.tower_damage + sideStats.casts.fireball.tower_damage;
+    }
+    coverage.plays += stats.plays.length;
   }
   for (const [key, value] of Object.entries(coverage)) {
     assert.ok(value > 0, `fixture must cover ${key}`);
@@ -195,6 +362,8 @@ function scriptedEngine() {
     isOvertime: false,
     elixir: { blue: { elixir: 5, max: 10 }, red: { elixir: 5, max: 10 } },
     replay: { events: [] },
+    entities: [],
+    arena: createProductionArena(),
   };
   const engine = {
     state,
@@ -364,4 +533,200 @@ test("pooled playstyle diagnostics count every threat and Giant play once", () =
   assert.equal(empty.giant_plays.into_affordable_strong_answer_fraction, null);
   assert.equal(empty.checkpoints["60s"].terms, null);
   assert.throws(() => summarizePlaystyleDiagnostics([{ tick: 1, stats: {} }]), /no playstyle diagnostics/);
+});
+
+test("the best spell cast covers every tile centre with the engine's radius rule", () => {
+  const centres = arenaTileCentres(createProductionArena());
+  assert.equal(centres.length, 18 * 32);
+  assert.deepEqual([centres[0], centres.at(-1)], [{ x: 0.5, y: 0.5 }, { x: 17.5, y: 31.5 }]);
+  const troop = (id, cardId, x, y, hp = CARD_STATS[cardId].hp) =>
+    ({ id, cardId, team: "red", entity_type: "troop", x, y, hp, maxHp: CARD_STATS[cardId].hp });
+  // Two Archers 7 tiles apart: one Arrows (radius 3.5) reaches both from the
+  // midpoint tile centre, exactly on the radius; one Fireball cannot.
+  const archers = [troop("a", "archers", 2, 5.5), troop("b", "archers", 9, 5.5)];
+  assert.deepEqual(bestSpellCast(archers, CARD_STATS.arrows, centres), { value: 3, troops: 2 });
+  assert.deepEqual(bestSpellCast(archers, CARD_STATS.fireball, centres), { value: 1.5, troops: 1 });
+  // A Giant is worth the share of its hp a spell removes; the most valuable
+  // cast and the cast reaching most troops are separate maxima.
+  const mixed = [
+    troop("g", "giant", 2.5, 20.5),
+    troop("m", "musketeer", 14.5, 20.5),
+    troop("p", "goblins", 10.5, 28.5),
+    troop("q", "goblins", 11.5, 28.5),
+    troop("r", "goblins", 10.5, 29.5),
+  ];
+  const fireball = bestSpellCast(mixed, CARD_STATS.fireball, centres);
+  assert.equal(fireball.value, 4 * 688 / 721, "the lone Musketeer, not the Goblins (1.5) or the Giant");
+  assert.equal(fireball.troops, 3);
+  assert.deepEqual(bestSpellCast([], CARD_STATS.arrows, centres), { value: 0, troops: 0 });
+});
+
+test("the tracker applies opportunity windows, spell impact hp and canonical plays exactly", () => {
+  const engine = scriptedEngine();
+  const tracker = createPlaystyleTracker("blue");
+  const red = (id, cardId, x, y, hp = CARD_STATS[cardId].hp) =>
+    ({ id, cardId, team: "red", entity_type: "troop", x, y, hp, maxHp: CARD_STATS[cardId].hp });
+  const tower = { id: "red_tower", team: "red", entity_type: "tower", x: 9, y: 3.5, hp: 500, maxHp: 3052 };
+  const corpse = { ...red("corpse", "knight", 9.5, 12.5), hp: 0 };
+  engine.state.entities.push(
+    red("g1", "goblins", 9.5, 10.5),
+    red("g2", "goblins", 9.5, 11.5, 100),
+    red("a1", "archers", 10.5, 10.5),
+    red("a2", "archers", 10.5, 11.5),
+    corpse,
+    tower,
+  );
+  engine.hands.blue = ["arrows", "knight", "archers", "mini_pekka"];
+  const withArrows = ["arrows", "knight", "archers", "mini_pekka"];
+  const without = ["knight", "archers", "mini_pekka", "fireball"];
+  const plays = { 130: { x: 9.5, y: 10.5 }, 250: { x: 3.5, y: 4.5 } };
+  const musketeer = red("m", "musketeer", 12.5, 12.5);
+  for (let tick = 1; tick <= 320; tick += 1) {
+    engine.state.tick = tick - 1;
+    if (tick === 130 || tick === 250) {
+      engine.hands.blue = without;
+    }
+    if (tick === 130) {
+      engine.state.elixir.blue.elixir = 3;
+    }
+    if (tick === 200 || tick === 300) {
+      engine.hands.blue = withArrows;
+      engine.state.elixir.blue.elixir = 5;
+      tower.hp = 90;
+    }
+    const play = plays[tick];
+    const actions = play ? [{ tick, type: "PLAY_CARD", actor: "blue", cardId: "arrows", ...play }] : [];
+    playstyleBeforeStep(tracker, engine, actions);
+    engine.state.tick = tick;
+    if (play) {
+      engine.state.replay.events.push({ type: "card_played", tick, actor: "blue", card_id: "arrows", ...play });
+    }
+    if (tick === 150) {
+      // Arrows, then Fireball, land in the same step; the Musketeer spawned
+      // earlier in the step, so it is not in the hp snapshot.
+      engine.state.entities.push(musketeer);
+      engine.state.replay.events.push(
+        { type: "spell_impact", tick, actor: "blue", source_spell: "arrows", impacted_entity_ids: ["g1", "g2", "a1", "a2", "corpse", "m", "red_tower"] },
+        { type: "spell_impact", tick, actor: "blue", source_spell: "fireball", impacted_entity_ids: ["a1", "red_tower"] },
+      );
+      for (const id of ["g1", "g2", "a1", "a2"]) {
+        engine.state.entities.find((entity) => entity.id === id).hp = 0;
+      }
+      musketeer.hp = 721 - 366;
+      tower.hp = 500 - 93 - 207;
+    }
+    if (tick === 320) {
+      engine.result = { tick };
+    }
+    playstyleAfterStep(tracker, engine);
+  }
+  const stats = finishPlaystyle(tracker);
+
+  assert.equal(stats.samples, 15, "ticks 20 to 300; none at the final tick");
+  assert.deepEqual(stats.plays, [[130, "arrows", 8.5, 21.5], [250, "arrows", 14.5, 27.5]]);
+  const blue = stats.sides.candidate;
+  // Windows at 40-120 are taken by the Arrows at 130; the window at 20 closed
+  // at tick 120. The lethal windows at 200-240 are taken at 250; the window
+  // at 300 is still open at the end.
+  assert.deepEqual(blue.opportunities.arrows, { opportunities: 9, taken: 8, censored: 1, lethal: 3, lethal_taken: 3 });
+  // From 250 blue holds an affordable Fireball against the 90-hp tower: the
+  // lethal windows at 260 and 280 are still open at the end.
+  assert.deepEqual(blue.opportunities.fireball, { opportunities: 0, taken: 0, censored: 2, lethal: 0, lethal_taken: 0 });
+  assert.equal(blue.hand_samples.arrows, 10);
+  assert.equal(blue.hand_samples.fireball, 5);
+  assert.deepEqual(blue.casts.arrows, {
+    casts: 1,
+    troops_hit: 5,
+    troops_killed: 4,
+    troop_value: 0.5 + 0.5 * 100 / 202 + 1.5 + 1.5 + 4 * 366 / 721,
+    tower_damage: 93,
+  });
+  assert.deepEqual(blue.casts.fireball, { casts: 1, troops_hit: 0, troops_killed: 0, troop_value: 0, tower_damage: 207 });
+  assert.deepEqual(blue.exposure.arrows, { value_sum: 0, max_troops_sum: 0, profitable_samples: 0 });
+  const redExposure = stats.sides.opponent.exposure;
+  let valueSum = 0;
+  for (let sample = 0; sample < 7; sample += 1) {
+    valueSum += 0.5 + 0.5 * 100 / 202 + 1.5 + 1.5;
+  }
+  for (let sample = 0; sample < 8; sample += 1) {
+    valueSum += 4 * 355 / 721;
+  }
+  assert.deepEqual(redExposure.arrows, { value_sum: valueSum, max_troops_sum: 7 * 4 + 8, profitable_samples: 7 });
+  assert.equal(redExposure.fireball.profitable_samples, 0, "the damaged Goblin keeps the cluster under 4 elixir");
+  assert.deepEqual(stats.sides.opponent.opportunities.arrows.opportunities, 0, "blue has no troops or towers here");
+});
+
+test("pooled v2 playstyle diagnostics summarize sides and diversity, and refuse a v1 mixture", () => {
+  const game = (tick, samples, plays, fill) => {
+    const stats = emptyPlaystyleStats();
+    stats.samples = samples;
+    stats.plays = plays;
+    fill(stats.sides);
+    return { tick, stats: { playstyle_diagnostics: stats } };
+  };
+  const results = [
+    game(1200, 60, [[5, "knight", 3.5, 4.5], [40, "archers", 14.5, 4.5], [90, "arrows", 9.5, 20.5], [120, "knight", 3.5, 4.5]], (sides) => {
+      sides.candidate.hand_samples.giant = 60;
+      sides.candidate.exposure.arrows = { value_sum: 120, max_troops_sum: 90, profitable_samples: 30 };
+      sides.candidate.opportunities.arrows = { opportunities: 4, taken: 1, censored: 1, lethal: 2, lethal_taken: 1 };
+      sides.opponent.casts.fireball = { casts: 2, troops_hit: 5, troops_killed: 2, troop_value: 7, tower_damage: 100 };
+    }),
+    game(1800, 90, [[5, "knight", 3.5, 4.5], [50, "goblins", 3.5, 6.5], [70, "archers", 4.5, 4.5]], (sides) => {
+      sides.candidate.hand_samples.giant = 90;
+      sides.candidate.exposure.arrows = { value_sum: 30, max_troops_sum: 60, profitable_samples: 0 };
+      sides.candidate.opportunities.giant = { opportunities: 3, taken: 0, censored: 0 };
+      sides.opponent.casts.fireball = { casts: 1, troops_hit: 1, troops_killed: 1, troop_value: 2, tower_damage: 0 };
+    }),
+  ];
+  const summary = summarizePlaystyleDiagnostics(results);
+  assert.equal(summary.schema_version, EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA);
+  assert.equal(summary.samples, 150);
+  const candidate = summary.sides.candidate;
+  assert.equal(candidate.hand_share.giant, 1);
+  assert.equal(candidate.hand_share.knight, 0);
+  assert.deepEqual(candidate.exposure.arrows, {
+    mean_best_value: 1,
+    mean_max_troops: 1,
+    profitable_share: 0.2,
+    profitable_share_per_game: { mean: 0.25, p05: 0, p50: 0, p95: 0 },
+  });
+  assert.deepEqual(candidate.opportunities.arrows,
+    { opportunities: 4, share_of_samples: 4 / 150, taken_share: 0.25, censored: 1, lethal: 2, lethal_taken_share: 0.5 });
+  assert.deepEqual(candidate.opportunities.giant, { opportunities: 3, share_of_samples: 0.02, taken_share: 0, censored: 0 });
+  assert.equal(candidate.opportunities.fireball.taken_share, null);
+  assert.deepEqual(summary.sides.opponent.casts.fireball, {
+    casts: 3,
+    casts_per_game: 1.5,
+    troops_hit_per_cast: 2,
+    troops_killed_per_cast: 1,
+    troop_value_per_cast: 3,
+    tower_damage_per_cast: 100 / 3,
+  });
+  assert.equal(candidate.casts.arrows.troop_value_per_cast, null);
+  const diversity = summary.diversity;
+  assert.deepEqual(diversity.first_play, { distinct: 1, modal: "knight@3.5,4.5", modal_share: 1 });
+  assert.deepEqual(diversity.first_three_cards, { distinct: 2, modal: "knight>archers>arrows", modal_share: 0.5 });
+  assert.equal(diversity.first_three_plays.distinct, 2);
+  assert.deepEqual(diversity.placements.knight, { plays: 3, distinct_tiles: 1, entropy_bits: 0, modal_tile_share: 1 });
+  assert.deepEqual(diversity.placements.archers, { plays: 2, distinct_tiles: 2, entropy_bits: 1, modal_tile_share: 0.5 });
+  assert.deepEqual(diversity.placements.giant, { plays: 0, distinct_tiles: 0, entropy_bits: null, modal_tile_share: null });
+  // Troop plays only: game one 2 of 3 west (the Archers at 14.5 are east),
+  // game two 3 of 3.
+  assert.equal(diversity.troop_lanes.west_share, 5 / 6);
+  assert.equal(diversity.troop_lanes.first_troop_play_west_share, 1);
+  assert.deepEqual(diversity.troop_lanes.west_share_per_game, { mean: (2 / 3 + 1) / 2, p05: 2 / 3, p50: 2 / 3, p95: 2 / 3 });
+
+  const v1 = (result) => {
+    const stats = { ...result.stats.playstyle_diagnostics };
+    for (const key of ["schema_version", "samples", "sides", "plays"]) {
+      delete stats[key];
+    }
+    return { ...result, stats: { playstyle_diagnostics: stats } };
+  };
+  assert.throws(() => summarizePlaystyleDiagnostics([results[0], v1(results[1])]), /mix playstyle diagnostics v1 and v2/);
+  const legacy = summarizePlaystyleDiagnostics(results.map(v1));
+  assert.equal(legacy.schema_version, EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V1);
+  assert.deepEqual([legacy.samples, legacy.sides, legacy.diversity], [null, null, null]);
+  assert.equal(legacy.counter_responses.threats, summary.counter_responses.threats);
+  assert.deepEqual(DEFAULT_DECK.filter((cardId) => !(cardId in candidate.hand_share)), []);
 });

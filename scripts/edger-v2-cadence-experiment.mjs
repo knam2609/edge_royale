@@ -36,12 +36,19 @@ import { EDGER_RETIRED_V1_MODEL } from "./edger-harness-opponents.mjs";
 import { edgerV2EvaluationScheduleSeeds, edgerV2ReferenceMatchSeeds } from "./edger-v2-evaluation-core.mjs";
 import {
   EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA,
+  EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V1,
+  PLAYSTYLE_OPPORTUNITY_CARDS,
+  PLAYSTYLE_SIDES,
+  PLAYSTYLE_SPELLS,
   PLAYSTYLE_CHECKPOINT_TICKS,
   PLAYSTYLE_RESPONSE_CLASSES,
   PLAYSTYLE_RESPONSE_WINDOW_TICKS,
   emptyResponseCounts,
 } from "./edger-playstyle-core.mjs";
 import { TICK_RATE } from "../src/sim/config.js";
+import { DEFAULT_DECK } from "../src/sim/cards.js";
+import { CARD_STATS } from "../src/sim/stats.js";
+import { EDGER_V2_BOARD_WIDTH } from "../src/ai/v2/observation.js";
 import { spawnNativePython } from "./python-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -772,6 +779,103 @@ function addResponseCounts(target, source) {
   return target;
 }
 
+const ratio = (numerator, denominator) => (denominator === 0 ? null : numerator / denominator);
+
+function modalSummary(keys) {
+  const counts = new Map();
+  for (const key of keys) {
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const [modal = null, modalCount = 0] = [...counts.entries()]
+    .sort(([left, a], [right, b]) => b - a || left.localeCompare(right))[0] ?? [];
+  return { distinct: counts.size, modal, modal_share: ratio(modalCount, keys.length) };
+}
+
+function entropyBits(keys) {
+  const counts = new Map();
+  for (const key of keys) {
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts.values()].reduce((total, count) => {
+    const share = count / keys.length;
+    return total - share * Math.log2(share);
+  }, 0);
+}
+
+function playstyleSideSummary(perGame, side, samples) {
+  const sum = (read) => perGame.reduce((total, game) => total + read(game.sides[side]), 0);
+  return {
+    hand_share: Object.fromEntries(DEFAULT_DECK.map((cardId) => [cardId, ratio(sum((s) => s.hand_samples[cardId]), samples)])),
+    exposure: Object.fromEntries(PLAYSTYLE_SPELLS.map((spellId) => [spellId, {
+      mean_best_value: ratio(sum((s) => s.exposure[spellId].value_sum), samples),
+      mean_max_troops: ratio(sum((s) => s.exposure[spellId].max_troops_sum), samples),
+      profitable_share: ratio(sum((s) => s.exposure[spellId].profitable_samples), samples),
+      profitable_share_per_game: spreadOf(perGame.filter((game) => game.samples > 0)
+        .map((game) => game.sides[side].exposure[spellId].profitable_samples / game.samples)),
+    }])),
+    opportunities: Object.fromEntries(PLAYSTYLE_OPPORTUNITY_CARDS.map((cardId) => {
+      const total = (key) => sum((s) => s.opportunities[cardId][key] ?? 0);
+      return [cardId, {
+        opportunities: total("opportunities"),
+        share_of_samples: ratio(total("opportunities"), samples),
+        taken_share: ratio(total("taken"), total("opportunities")),
+        censored: total("censored"),
+        ...(cardId === "giant" ? {} : { lethal: total("lethal"), lethal_taken_share: ratio(total("lethal_taken"), total("lethal")) }),
+      }];
+    })),
+    casts: Object.fromEntries(PLAYSTYLE_SPELLS.map((spellId) => {
+      const total = (key) => sum((s) => s.casts[spellId][key]);
+      const casts = total("casts");
+      return [spellId, {
+        casts,
+        casts_per_game: ratio(casts, perGame.length),
+        troops_hit_per_cast: ratio(total("troops_hit"), casts),
+        troops_killed_per_cast: ratio(total("troops_killed"), casts),
+        troop_value_per_cast: ratio(total("troop_value"), casts),
+        tower_damage_per_cast: ratio(total("tower_damage"), casts),
+      }];
+    })),
+  };
+}
+
+// Candidate plays in the canonical frame; west is x < half the board width.
+function playstyleDiversity(perGame) {
+  const key = ([, cardId, x, y]) => `${cardId}@${x},${y}`;
+  const allPlays = perGame.flatMap((game) => game.plays);
+  const troopPlays = (plays) => plays.filter(([, cardId]) => CARD_STATS[cardId].type === "troop");
+  const west = (plays) => plays.filter(([, , x]) => x < EDGER_V2_BOARD_WIDTH / 2).length;
+  const gamesWithTroops = perGame.filter((game) => troopPlays(game.plays).length > 0);
+  return {
+    first_play: modalSummary(perGame.map((game) => (game.plays[0] ? key(game.plays[0]) : "none"))),
+    first_three_cards: modalSummary(perGame.map((game) => game.plays.slice(0, 3).map(([, cardId]) => cardId).join(">") || "none")),
+    first_three_plays: modalSummary(perGame.map((game) => game.plays.slice(0, 3).map(key).join(">") || "none")),
+    placements: Object.fromEntries(DEFAULT_DECK.map((cardId) => {
+      const tiles = allPlays.filter(([, played]) => played === cardId).map(([, , x, y]) => `${x},${y}`);
+      const modal = modalSummary(tiles);
+      return [cardId, {
+        plays: tiles.length,
+        distinct_tiles: modal.distinct,
+        entropy_bits: tiles.length === 0 ? null : entropyBits(tiles),
+        modal_tile_share: modal.modal_share,
+      }];
+    })),
+    troop_lanes: {
+      west_share: ratio(west(troopPlays(allPlays)), troopPlays(allPlays).length),
+      first_troop_play_west_share: ratio(gamesWithTroops.filter((game) => west(troopPlays(game.plays).slice(0, 1)) === 1).length, gamesWithTroops.length),
+      west_share_per_game: spreadOf(gamesWithTroops.map((game) => west(troopPlays(game.plays)) / troopPlays(game.plays).length)),
+    },
+  };
+}
+
+function playstyleV2Summary(perGame) {
+  const samples = perGame.reduce((total, game) => total + game.samples, 0);
+  return {
+    samples,
+    sides: Object.fromEntries(PLAYSTYLE_SIDES.map((side) => [side, playstyleSideSummary(perGame, side, samples)])),
+    diversity: playstyleDiversity(perGame),
+  };
+}
+
 // Pool the per-game playstyle diagnostics (definitions in
 // edger-playstyle-core.mjs). Counts are pooled over every game; per-game
 // values give the spread across games. Descriptive only: no threshold reads
@@ -822,9 +926,15 @@ export function summarizePlaystyleDiagnostics(results) {
     }];
   }));
 
+  const v2Games = perGame.filter((game) => game.schema_version === EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA).length;
+  if (v2Games !== 0 && v2Games !== perGame.length) {
+    throw new Error("results mix playstyle diagnostics v1 and v2; re-evaluate every result with this code");
+  }
+  const isV2 = v2Games === perGame.length;
   return {
-    schema_version: EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA,
+    schema_version: isV2 ? EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA : EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V1,
     games: results.length,
+    ...(isV2 ? playstyleV2Summary(perGame) : { samples: null, sides: null, diversity: null }),
     wasted_elixir: {
       per_game: results.length === 0 ? null : spreadOf(wasted),
       per_minute: minutes === 0 ? null : totalWasted / minutes,
