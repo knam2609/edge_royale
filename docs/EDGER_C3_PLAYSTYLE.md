@@ -115,3 +115,7 @@ most 0.18 troops per cast).
   cast. Its Arrows trade about even (cost 3) and its Fireballs below cost
   (4), so stacking costs c3 little against it. A stronger stacking signal
   needs an opponent or reward that punishes it harder.
+- The first comparison's design (November 29, for the owner's decision) is
+  the [card-choice entropy bonus](EDGER_CARD_ENTROPY_COMPARISON.md). Its
+  training record shows that c3's BC parent played Giant and the spells, and
+  RL removed them.
