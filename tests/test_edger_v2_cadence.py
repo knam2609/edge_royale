@@ -547,6 +547,202 @@ class CadenceLearnerTests(unittest.TestCase):
                     cadence.run_train_iteration(SimpleNamespace(**after, opportunity_card_weight_classes="lethal"))
                 cadence.run_train_iteration(SimpleNamespace(**after))
 
+    def _card_choice_episode(self, seed: int) -> tuple[dict, list[str]]:
+        """A learned-cadence episode mixing PASS-only, one-card and multi-card rows."""
+        _, episode = synthetic_episode(48, mode="learned", seed=seed)
+        kinds = []
+        for row in range(episode["rows"]):
+            selected = int(episode["card_index"][row])
+            if row % 3 == 0:
+                # PASS is the only legal action; the placement head is unused.
+                episode["card_mask"][row, 1:] = 0
+                episode["card_index"][row] = 0
+            elif row % 3 == 1:
+                episode["card_mask"][row, 1:] = 0
+                episode["card_mask"][row, selected if selected != 0 else 1 + row % 8] = 1
+            legal = int(episode["card_mask"][row, 1:].sum())
+            kinds.append("pass_only" if legal == 0 else "one_card" if legal == 1 else "choice")
+        for kind in ("pass_only", "one_card", "choice"):
+            self.assertGreaterEqual(kinds.count(kind), 5, kind)
+        return episode, kinds
+
+    @staticmethod
+    def _hand_card_entropy_given_play(card_logits: torch.Tensor, card_mask: torch.Tensor) -> list[float]:
+        """H(card | play) row by row in float64, renormalizing over legal non-PASS cards."""
+        entropies = []
+        for logits, mask in zip(card_logits.detach().double().tolist(), card_mask.tolist()):
+            legal = [value for value, allowed in zip(logits[1:], mask[1:]) if allowed]
+            if len(legal) < 2:
+                entropies.append(0.0)
+                continue
+            top = max(legal)
+            weights = [math.exp(value - top) for value in legal]
+            total = sum(weights)
+            entropies.append(-sum((weight / total) * math.log(weight / total) for weight in weights))
+        return entropies
+
+    def test_card_entropy_given_play_excludes_pass_and_zeroes_rows_without_a_choice(self) -> None:
+        episode, kinds = self._card_choice_episode(83)
+        batch = cadence.episode_batch(episode, 0, episode["rows"], VOCAB["edger"])
+        card = training.forward_batch(seeded_policy(), batch)["card"]
+        entropy = cadence.card_entropy_given_play(card, batch.card_mask)
+        expected = self._hand_card_entropy_given_play(card, batch.card_mask)
+        for row, (measured, hand) in enumerate(zip(entropy.tolist(), expected)):
+            if kinds[row] == "choice":
+                self.assertGreater(hand, 0.0, row)
+                self.assertTrue(math.isclose(measured, hand, rel_tol=1e-5), row)
+            else:
+                self.assertEqual(measured, 0.0, (row, kinds[row]))
+        # The term moves no PASS logit, no illegal card and nothing on rows without a choice.
+        gradient = torch.autograd.grad(entropy.sum(), card)[0]
+        self.assertTrue(torch.equal(gradient[:, 0], torch.zeros(len(kinds))))
+        self.assertTrue(torch.equal(gradient[~batch.card_mask], torch.zeros(int((~batch.card_mask).sum()))))
+        no_choice = torch.tensor([kind != "choice" for kind in kinds])
+        self.assertTrue(torch.equal(gradient[no_choice], torch.zeros_like(gradient[no_choice])))
+        self.assertGreater(float(gradient[~no_choice].abs().sum()), 0.0)
+        # Unlike the card head's entropy, a PASS-only row adds nothing even though PASS is legal.
+        pass_only = cadence.card_entropy_given_play(
+            torch.tensor([[0.3, 1.0, -2.0], [0.3, 1.0, -2.0]]), torch.tensor([[True, False, False], [False, False, False]]))
+        self.assertEqual(pass_only.tolist(), [0.0, 0.0])
+
+    def test_a_zero_card_entropy_bonus_is_the_earlier_update_and_still_reports_the_entropy(self) -> None:
+        episode, kinds = self._card_choice_episode(89)
+        plain, plain_model = self._update(episode)
+        zero, zero_model = self._update(episode, card_entropy_bonus=0.0)
+        self.assertEqual(zero["gradient_norm"], plain["gradient_norm"])
+        for (name, left), (_, right) in zip(plain_model.named_parameters(), zero_model.named_parameters()):
+            self.assertTrue(torch.equal(left, right), name)
+        self.assertEqual(set(zero["gradient_decomposition"]["group_norms"]), {"policy", "value", "entropy"})
+        # Reported on the pre-update weights at every β, over rows with a real card choice.
+        batch = cadence.episode_batch(episode, 0, episode["rows"], VOCAB["edger"])
+        with torch.no_grad():
+            card = training.forward_batch(seeded_policy(), batch)["card"]
+        hand = self._hand_card_entropy_given_play(card, batch.card_mask)
+        choice_rows = sum(kind != "pass_only" for kind in kinds)
+        self.assertEqual(plain["choice_rows"], choice_rows)
+        self.assertTrue(math.isclose(plain["card_entropy_given_play"], sum(hand) / choice_rows, rel_tol=1e-5))
+        for invalid in (
+            {"card_entropy_bonus": -0.01},
+            {"card_entropy_bonus": float("nan")},
+            {"card_entropy_bonus": float("inf")},
+            {"card_entropy_bonus": 0.03, "loss_mode": "critic_only"},
+            {"card_entropy_bonus": 0.03, "loss_mode": "critic_head"},
+        ):
+            with self.assertRaises(ValueError):
+                self._update(episode, **invalid)
+
+    def test_the_card_entropy_bonus_adds_minus_beta_times_h_card_given_play(self) -> None:
+        episode, _ = self._card_choice_episode(97)
+        beta = 0.1
+        update, _ = self._update(episode, card_entropy_bonus=beta)
+        decomposition = update["gradient_decomposition"]
+        self.assertLess(decomposition["relative_residual"], 1e-5)
+        # The term's gradient is that of -β Σ H(card | play) / rows, computed by hand.
+        fresh = seeded_policy()
+        batch = cadence.episode_batch(episode, 0, episode["rows"], VOCAB["edger"])
+        card = training.forward_batch(fresh, batch)["card"]
+        hand = torch.tensor(self._hand_card_entropy_given_play(card, batch.card_mask), dtype=torch.float32)
+        entropy = cadence.card_entropy_given_play(card, batch.card_mask)
+        self.assertTrue(torch.allclose(entropy, hand, rtol=1e-5, atol=1e-7))
+        term = -beta * entropy.sum() / episode["rows"]
+        grads = torch.autograd.grad(term, list(fresh.parameters()), allow_unused=True)
+        expected = cadence.grouped_l2([(name, grad) for (name, _), grad in zip(fresh.named_parameters(), grads)])
+        measured = decomposition["group_norms"]["card_entropy"]
+        for group in ("card", "trunk"):
+            self.assertGreater(expected[group], 0.0, group)
+            self.assertTrue(math.isclose(measured[group], expected[group], rel_tol=1e-4), group)
+        for group in ("placement", "delay", "value"):
+            self.assertEqual(measured[group], 0.0, group)
+        # The other terms are those of the update without the bonus.
+        plain, _ = self._update(episode)
+        for component in ("policy", "value", "entropy"):
+            for group, value in plain["gradient_decomposition"]["group_norms"][component].items():
+                self.assertTrue(math.isclose(
+                    decomposition["group_norms"][component][group], value, rel_tol=1e-6, abs_tol=1e-12),
+                    (component, group))
+
+    def test_the_card_entropy_bonus_raises_h_card_given_play(self) -> None:
+        episode, _ = self._card_choice_episode(101)
+        batch = cadence.episode_batch(episode, 0, episode["rows"], VOCAB["edger"])
+
+        def entropy_after(beta: float) -> float:
+            model = seeded_policy()
+            optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
+            for _ in range(3):
+                cadence.train_cadence_episode(
+                    model, episode, optimizer, delay_mode="learned", stratum=VOCAB["edger"],
+                    batch_size=16, value_loss_weight=0.5, entropy_bonus=0.001, card_entropy_bonus=beta,
+                )
+            with torch.no_grad():
+                card = training.forward_batch(model, batch)["card"]
+                return float(cadence.card_entropy_given_play(card, batch.card_mask).sum())
+
+        self.assertGreater(entropy_after(5.0), entropy_after(0.0))
+
+    def test_the_card_entropy_bonus_is_recorded_and_fixed_for_an_arm(self) -> None:
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        episodes = {f"ep{index}": self._card_choice_episode(110 + index)[0] for index in range(2)}
+        for episode_id, episode in episodes.items():
+            episode["header"] = {**episode["header"], "episode_id": episode_id}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = seeded_policy()
+            # A training-phase parent, as an arm's initial.pt: iteration 0 starts a new arm.
+            training.save_checkpoint(root / "parent.pt", training.checkpoint_payload(
+                model=model, optimizer=torch.optim.Adam(model.parameters(), lr=1e-3), phase="bc", seed=7,
+                manifest_hash="test", dataset_checksum="test", parent_checkpoint=None, vocab=VOCAB, metrics={},
+            ))
+            (root / "collection.json").write_text(json.dumps({"episodes": [
+                {"match_index": index, "header": str(root / f"{name}.json")} for index, name in enumerate(episodes)
+            ]}))
+            arguments = dict(
+                checkpoint=str(root / "parent.pt"), parent=str(root / "parent.pt"),
+                collection=str(root / "collection.json"), delay_mode="learned", arm="test", iteration=0,
+                out=str(root / "plain.pt"), metrics_out=str(root / "plain.json"), learning_rate=1e-3,
+                batch_size=16, value_loss_weight=0.5, entropy_bonus=0.001, loss_mode="full",
+                card_kl_coefficient=0.0, card_kl_rows="all", decompose_every=0, seed=1,
+            )
+            loader = lambda path: episodes[Path(path).stem]
+            with mock.patch.object(cadence, "load_cadence_episode", loader), mock.patch("builtins.print"):
+                # Without the attribute (earlier callers) the bonus is 0 and still recorded.
+                cadence.run_train_iteration(SimpleNamespace(**arguments))
+                plain = torch.load(root / "plain.pt", weights_only=False)
+                self.assertEqual(plain["card_entropy_bonus"], 0.0)
+                cadence.run_train_iteration(SimpleNamespace(**dict(
+                    arguments, out=str(root / "zero.pt"), metrics_out=str(root / "zero.json")), card_entropy_bonus=0.0))
+                zero = torch.load(root / "zero.pt", weights_only=False)
+                for name, tensor in plain["model_state"].items():
+                    self.assertTrue(torch.equal(tensor, zero["model_state"][name]), name)
+                bonus_arguments = dict(
+                    arguments, out=str(root / "bonus.pt"), metrics_out=str(root / "bonus.json"), card_entropy_bonus=0.03)
+                cadence.run_train_iteration(SimpleNamespace(**bonus_arguments))
+                saved = torch.load(root / "bonus.pt", weights_only=False)
+                self.assertEqual(saved["card_entropy_bonus"], 0.03)
+                metrics = json.loads((root / "bonus.json").read_text())
+                for recorded in (metrics, saved["metrics"]):
+                    self.assertEqual(recorded["card_entropy_bonus"], 0.03)
+                    self.assertGreater(recorded["conditional"]["card_entropy_given_play"], 0.0)
+                    self.assertLessEqual(
+                        recorded["conditional"]["card_entropy_given_play"], math.log(training.CARD_ACTIONS - 1))
+                updates = metrics["updates"]
+                self.assertTrue(math.isclose(
+                    metrics["conditional"]["card_entropy_given_play"],
+                    sum(item["card_entropy_given_play"] * item["choice_rows"] for item in updates)
+                    / sum(item["choice_rows"] for item in updates), rel_tol=1e-12))
+                # The earlier run, without the bonus, reports it too.
+                self.assertGreater(
+                    json.loads((root / "plain.json").read_text())["conditional"]["card_entropy_given_play"], 0.0)
+                after = dict(bonus_arguments, checkpoint=str(root / "bonus.pt"), iteration=1, out=str(root / "out1.pt"))
+                for changed in (0.0, 0.1):
+                    with self.assertRaisesRegex(ValueError, "card entropy bonus changed within an arm"):
+                        cadence.run_train_iteration(SimpleNamespace(**dict(after, card_entropy_bonus=changed)))
+                cadence.run_train_iteration(SimpleNamespace(**after))
+                self.assertEqual(torch.load(root / "out1.pt", weights_only=False)["card_entropy_bonus"], 0.03)
+
     def test_heldout_capture_below_the_parent_is_flagged(self) -> None:
         def capture(rows: int, argmax: int, p: float | None) -> dict:
             entry = {

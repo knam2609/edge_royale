@@ -1595,6 +1595,7 @@ export function trainIterationArguments({
   checkpoint, parentCheckpoint, collection, cadence, arm, iteration, out, metricsOut,
   learningRate, lossMode, cardKlCoefficient, cardKlRows, decomposeEvery, torchSeed, rewardVersion,
   warmStart = false, opportunityCardWeight = "1", opportunityCardWeightClasses = "both",
+  cardEntropyBonus = "0",
 }) {
   return [
     "train-iteration",
@@ -1619,6 +1620,8 @@ export function trainIterationArguments({
     ...(Number(opportunityCardWeight) !== 1
       ? ["--opportunity-card-weight", opportunityCardWeight, "--opportunity-card-weight-classes", opportunityCardWeightClasses]
       : []),
+    // Tenth comparison: likewise only a non-zero card entropy bonus.
+    ...(Number(cardEntropyBonus) !== 0 ? ["--card-entropy-bonus", cardEntropyBonus] : []),
   ];
 }
 
@@ -1746,6 +1749,15 @@ async function commandTrainArm(args) {
   if (!OPPORTUNITY_CARD_WEIGHT_CLASSES.includes(opportunityCardWeightClasses)) {
     throw new Error(`--opportunity-card-weight-classes must be one of ${OPPORTUNITY_CARD_WEIGHT_CLASSES.join(", ")}`);
   }
+  // Tenth comparison: a bonus on H(card | play), PASS excluded, beside the
+  // learner's all-head entropy bonus (0 = the earlier update). Fixed per arm.
+  const cardEntropyBonus = String(args["card-entropy-bonus"] ?? "0");
+  if (!(Number(cardEntropyBonus) >= 0) || !Number.isFinite(Number(cardEntropyBonus))) {
+    throw new Error("--card-entropy-bonus must be a non-negative number");
+  }
+  if (Number(cardEntropyBonus) > 0 && ["critic_only", "critic_head"].includes(lossMode)) {
+    throw new Error(`--loss-mode ${lossMode} has no actor loss to add a card entropy bonus to`);
+  }
   const fireballAimDiagnostics = args["fireball-aim-diagnostics"] === true;
   // Episodes may live outside the work directory (e.g. off a synced or nearly
   // full volume); pruning deletes bodies after a successful update and keeps
@@ -1774,6 +1786,7 @@ async function commandTrainArm(args) {
     card_kl_rows: cardKlRows,
     opportunity_card_weight: Number(opportunityCardWeight),
     opportunity_card_weight_classes: opportunityCardWeightClasses,
+    card_entropy_bonus: Number(cardEntropyBonus),
     fireball_aim_diagnostics: fireballAimDiagnostics,
     decompose_every: Number(decomposeEvery),
     torch_seed: Number(torchSeed),
@@ -1828,6 +1841,9 @@ async function commandTrainArm(args) {
         (previous.opportunity_card_weight_classes ?? "both") !== opportunityCardWeightClasses ||
         (previous.fireball_aim_diagnostics ?? false) !== fireballAimDiagnostics) {
       throw new Error("cannot resume: the opportunity weight or aim settings differ from the interrupted run");
+    }
+    if ((previous.card_entropy_bonus ?? 0) !== status.card_entropy_bonus) {
+      throw new Error("cannot resume: the card entropy bonus differs from the interrupted run");
     }
     status.iterations = previous.iterations.filter((record) => record.iteration < firstIteration);
     status.resumed_at_iteration = firstIteration;
@@ -1928,6 +1944,7 @@ async function commandTrainArm(args) {
       warmStart: Boolean(initialCheckpoint) && iteration === 0,
       opportunityCardWeight,
       opportunityCardWeightClasses,
+      cardEntropyBonus,
     }), logPath);
     record.learner_wall_seconds = (Date.now() - learnerStarted) / 1000;
     if (train.status !== 0) {

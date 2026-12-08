@@ -619,6 +619,52 @@ test("train-arm warm starts only its first iteration from an initial checkpoint"
   assert.deepEqual(trainIterationArguments({ ...options, warmStart: true }), [...cold, "--start-from-warmup"]);
 });
 
+test("only a non-zero card entropy bonus changes the learner command", () => {
+  const options = {
+    checkpoint: "c.pt", parentCheckpoint: "p.pt", collection: "c.json", cadence: LEARNED, arm: "B-r42",
+    iteration: 0, out: "o.pt", metricsOut: "m.json", learningRate: "0.001", lossMode: "full",
+    cardKlCoefficient: "0", cardKlRows: "all", decomposeEvery: "0", torchSeed: "20260926",
+    rewardVersion: "edger_potential_reward_v1",
+  };
+  const plain = trainIterationArguments(options);
+  assert.ok(!plain.includes("--card-entropy-bonus"));
+  for (const zero of ["0", "0.0"]) {
+    assert.deepEqual(trainIterationArguments({ ...options, cardEntropyBonus: zero }), plain);
+  }
+  assert.deepEqual(trainIterationArguments({ ...options, cardEntropyBonus: "0.03" }), [...plain, "--card-entropy-bonus", "0.03"]);
+  assert.deepEqual(
+    trainIterationArguments({ ...options, cardEntropyBonus: "0.03", opportunityCardWeight: "10", opportunityCardWeightClasses: "lethal" }),
+    [...plain, "--opportunity-card-weight", "10", "--opportunity-card-weight-classes", "lethal", "--card-entropy-bonus", "0.03"],
+  );
+});
+
+test("train-arm refuses an invalid card entropy bonus before doing any work", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "edger-cadence-card-entropy-"));
+  try {
+    const planPath = path.join(directory, "plan.json");
+    fs.writeFileSync(planPath, JSON.stringify(buildCadenceSeedPlan({ development: 1, probe: 1, training: 1 })));
+    const work = path.join(directory, "arm");
+    const trainArm = (extra) => spawnSync(process.execPath, [
+      path.join(ROOT, "scripts", "edger-v2-cadence-experiment.mjs"), "train-arm", "--arm", "B-test",
+      "--cadence", LEARNED, "--seeds", planPath, "--parent-checkpoint", path.join(directory, "p.pt"),
+      "--parent-model", path.join(directory, "p.json"), "--work-dir", work, ...extra,
+    ], { cwd: ROOT, encoding: "utf8" });
+    for (const value of ["-0.01", "NaN", "Infinity", "x"]) {
+      const result = trainArm(["--card-entropy-bonus", value]);
+      assert.notEqual(result.status, 0, value);
+      assert.match(result.stderr, /--card-entropy-bonus must be a non-negative number/, value);
+    }
+    for (const lossMode of ["critic_only", "critic_head"]) {
+      const result = trainArm(["--card-entropy-bonus", "0.03", "--loss-mode", lossMode]);
+      assert.notEqual(result.status, 0, lossMode);
+      assert.match(result.stderr, /has no actor loss to add a card entropy bonus to/, lossMode);
+    }
+    assert.equal(fs.existsSync(work), false);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("paired contrasts compare identical seed pairs", () => {
   const make = (points) => points.map((point, index) => ({ pair_id: `pair-${Math.floor(index / 2)}`, candidate_point: point }));
   const control = make([1, 0, 0.5, 0.5, 0, 0, 1, 1]);

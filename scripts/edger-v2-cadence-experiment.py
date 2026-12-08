@@ -229,6 +229,20 @@ def head_entropies(logits: dict[str, Tensor], batch: Any) -> dict[str, Tensor]:
     return {"card": card, "placement": placement, "delay": delay}
 
 
+def card_entropy_given_play(card_logits: Tensor, card_mask: Tensor) -> Tensor:
+    """H(card | play) per row (tenth comparison, docs/EDGER_CARD_ENTROPY_COMPARISON.md).
+
+    The entropy of the card head's masked softmax renormalized over the legal
+    non-PASS cards: which card to play, given a play. The PASS logit never
+    enters, so this term moves no PASS gradient. A row with fewer than two
+    legal cards is exactly 0.
+    """
+    mask = card_mask[:, 1:]
+    log_probability = F.log_softmax(training.mask_logits(card_logits[:, 1:], mask), dim=1)
+    entropy = -(log_probability.exp() * log_probability).sum(dim=1)
+    return torch.where(mask.sum(dim=1) >= 2, entropy, torch.zeros_like(entropy))
+
+
 def policy_entropy(logits: dict[str, Tensor], batch: Any, delay_mode: str) -> Tensor:
     if delay_mode == "learned":
         return training.actor_entropy(logits, batch)
@@ -353,6 +367,7 @@ def train_cadence_episode(
     card_kl_rows: str = "all",
     opportunity_card_weight: float = 1.0,
     opportunity_card_weight_classes: str = "both",
+    card_entropy_bonus: float = 0.0,
 ) -> dict[str, Any]:
     """One production-style V-trace update from one fresh episode.
 
@@ -377,6 +392,11 @@ def train_cadence_episode(
     -(w - 1) * log pi(card) * advantage on those rows, whatever card was
     sampled (tactical review, ninth comparison). w = 1 adds nothing and is
     exactly the earlier update.
+
+    A positive ``card_entropy_bonus`` β adds -β * H(card | play) per row to
+    the loss, beside the all-head entropy bonus (tenth comparison). Zero adds
+    nothing and is exactly the earlier update; H(card | play) on choice rows
+    is reported at every β.
     """
     if loss_mode not in LOSS_MODES:
         raise ValueError(f"unknown loss mode {loss_mode}")
@@ -394,6 +414,10 @@ def train_cadence_episode(
         raise ValueError("opportunity card weight must be a positive number")
     if opportunity_card_weight != 1.0 and loss_mode in CRITIC_LOSS_MODES:
         raise ValueError(f"{loss_mode} has no actor loss to weight")
+    if not math.isfinite(card_entropy_bonus) or card_entropy_bonus < 0:
+        raise ValueError("card entropy bonus must be a non-negative number")
+    if card_entropy_bonus > 0 and loss_mode in CRITIC_LOSS_MODES:
+        raise ValueError(f"{loss_mode} has no actor loss to add a card entropy bonus to")
     count = episode["rows"]
     behavior = behavior_log_probability(episode, delay_mode)
     ranges = microbatch_ranges(count, batch_size)
@@ -427,6 +451,8 @@ def train_cadence_episode(
     components = ("value",) if loss_mode in CRITIC_LOSS_MODES else ("policy", "value", "entropy")
     if card_kl_coefficient > 0:
         components = (*components, "card_kl")
+    if card_entropy_bonus > 0:
+        components = (*components, "card_entropy")
     component_grads = (
         {component: [torch.zeros_like(parameter) for parameter in parameters] for component in components}
         if decompose
@@ -435,6 +461,7 @@ def train_cadence_episode(
     head_policy_loss = {"card": 0.0, "placement": 0.0, "delay": 0.0}
     head_entropy = {"card": 0.0, "placement": 0.0, "delay": 0.0}
     card_entropy_given_choice = 0.0
+    card_play_entropy_total = 0.0
     card_kl_total = 0.0
     opportunity_card_kl_total = 0.0
     opportunity_rows = 0
@@ -470,6 +497,10 @@ def train_cadence_episode(
             loss = (
                 policy_loss + value_loss_weight * value_loss - entropy_bonus * entropy.sum()
             ) / count
+        card_play_entropy = None
+        if card_entropy_bonus > 0:
+            card_play_entropy = card_entropy_given_play(logits["card"], batch.card_mask)
+            loss = loss - card_entropy_bonus * card_play_entropy.sum() / count
         card_kl = None
         if reference is not None:
             with torch.no_grad():
@@ -492,6 +523,8 @@ def train_cadence_episode(
             }
             if card_kl_coefficient > 0:
                 terms["card_kl"] = card_kl_coefficient * penalized_kl.sum() / count
+            if card_entropy_bonus > 0:
+                terms["card_entropy"] = -card_entropy_bonus * card_play_entropy.sum() / count
             for component in components:
                 grads = torch.autograd.grad(
                     terms[component], parameters, retain_graph=True, allow_unused=True
@@ -508,6 +541,8 @@ def train_cadence_episode(
             for head, tensor in entropies.items():
                 head_entropy[head] += float(tensor.sum())
             card_entropy_given_choice += float(entropies["card"][batch.card_mask[:, 1:].any(dim=1)].sum())
+            # Rows without a real choice contribute exactly 0.
+            card_play_entropy_total += float(card_entropy_given_play(logits["card"], batch.card_mask).sum())
             if card_kl is not None:
                 card_kl_total += float(card_kl.sum())
                 opportunity_card_kl_total += float(card_kl[opportunity].sum())
@@ -577,6 +612,9 @@ def train_cadence_episode(
         # Conditional on the rows where the head actually chooses: card entropy
         # over rows with a legal non-PASS card, placement entropy over play rows.
         "card_entropy_given_choice": card_entropy_given_choice / choice_rows if choice_rows else None,
+        # H(card | play), PASS excluded, over the same rows: the quantity the
+        # card entropy bonus raises. Rows with one legal card count as 0.
+        "card_entropy_given_play": card_play_entropy_total / choice_rows if choice_rows else None,
         "placement_entropy_given_play": head_entropy["placement"] / play_rows if play_rows else None,
         # On-policy KL(reference || model) over the card head, during the update.
         "card_kl_to_reference_given_choice": (
@@ -777,6 +815,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         raise ValueError(f"--reward-version must be one of {REWARD_VERSIONS}")
     opportunity_card_weight = float(getattr(args, "opportunity_card_weight", 1.0))
     opportunity_card_weight_classes = getattr(args, "opportunity_card_weight_classes", "both")
+    card_entropy_bonus = float(getattr(args, "card_entropy_bonus", 0.0))
     training.seed_everything(args.seed)
     checkpoint, model = load_any_checkpoint(args.checkpoint)
     parent_checkpoint, parent = load_any_checkpoint(args.parent)
@@ -811,6 +850,8 @@ def run_train_iteration(args: argparse.Namespace) -> None:
             raise ValueError("opportunity card weight changed within an arm")
         if checkpoint.get("opportunity_card_weight_classes", "both") != opportunity_card_weight_classes:
             raise ValueError("opportunity card weight classes changed within an arm")
+        if checkpoint.get("card_entropy_bonus", 0.0) != card_entropy_bonus:
+            raise ValueError("card entropy bonus changed within an arm")
         if checkpoint.get("reward_version", DEFAULT_REWARD_VERSION) != reward_version:
             raise ValueError("reward version changed within an arm")
         optimizer.load_state_dict(checkpoint["optimizer_state"])
@@ -856,6 +897,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
             card_kl_rows=args.card_kl_rows,
             opportunity_card_weight=opportunity_card_weight,
             opportunity_card_weight_classes=opportunity_card_weight_classes,
+            card_entropy_bonus=card_entropy_bonus,
         )
         advantages.extend(update.pop("_advantages"))
         ratios.extend(update.pop("_ratios"))
@@ -915,6 +957,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         "card_kl_rows": args.card_kl_rows,
         "opportunity_card_weight": opportunity_card_weight,
         "opportunity_card_weight_classes": opportunity_card_weight_classes,
+        "card_entropy_bonus": card_entropy_bonus,
         "optimizer_restored": optimizer_restored,
         "budget": {
             "episodes": len(updates),
@@ -970,6 +1013,11 @@ def run_train_iteration(args: argparse.Namespace) -> None:
             "play_fraction_of_choice_rows": play_rows / choice_rows if choice_rows else None,
             "card_entropy_given_choice": (
                 sum(update["card_entropy_given_choice"] * update["choice_rows"]
+                    for update in updates if update["choice_rows"]) / choice_rows
+                if choice_rows else None
+            ),
+            "card_entropy_given_play": (
+                sum(update["card_entropy_given_play"] * update["choice_rows"]
                     for update in updates if update["choice_rows"]) / choice_rows
                 if choice_rows else None
             ),
@@ -1041,6 +1089,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         "card_kl_rows": args.card_kl_rows,
         "opportunity_card_weight": opportunity_card_weight,
         "opportunity_card_weight_classes": opportunity_card_weight_classes,
+        "card_entropy_bonus": card_entropy_bonus,
         "warm_start": warm_start,
         "iteration": args.iteration,
         "seed": args.seed,
@@ -1106,6 +1155,9 @@ CANDIDATE_RECIPE = {
     "card_kl_coefficient": 0,
     "opportunity_card_weight": 1,
     "opportunity_card_weight_classes": "both",
+    # Tenth comparison: a run trained with a card entropy bonus is not the
+    # measured recipe. Runs from before the flag recorded none, which is 0.
+    "card_entropy_bonus": 0,
     "warm_start": False,
     "opponent_mix": "plan",
     "iterations": 24,
@@ -1243,6 +1295,7 @@ def lineage_problems(
         "card_kl_coefficient": status.get("card_kl_coefficient"),
         "opportunity_card_weight": status.get("opportunity_card_weight"),
         "opportunity_card_weight_classes": status.get("opportunity_card_weight_classes"),
+        "card_entropy_bonus": status.get("card_entropy_bonus", 0),
         "warm_start": "initial_checkpoint" in status,
         "opponent_mix": status.get("opponent_mix", "plan"),
         "iterations": status.get("iterations_planned"),
@@ -1302,6 +1355,7 @@ def lineage_problems(
                and checkpoint.get("reward_version") == recipe["reward_version"]
                and checkpoint.get("card_kl_coefficient") == recipe["card_kl_coefficient"]
                and checkpoint.get("opportunity_card_weight") == recipe["opportunity_card_weight"]
+               and checkpoint.get("card_entropy_bonus", 0) == recipe["card_entropy_bonus"]
                and not checkpoint.get("warm_start")
                and checkpoint.get("seed") == recipe["torch_seed"]
                and checkpoint.get("action_space_version") == recipe["action_space_version"]
@@ -1676,6 +1730,10 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument(
         "--opportunity-card-weight-classes", default="both", choices=OPPORTUNITY_WEIGHT_CLASSES,
         help="opportunity classes the card weight applies to",
+    )
+    train.add_argument(
+        "--card-entropy-bonus", type=float, default=0.0,
+        help="weight of H(card | play), PASS excluded, added beside --entropy-bonus (0 = off)",
     )
     train.add_argument(
         "--decompose-every", type=int, default=0,

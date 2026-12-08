@@ -115,7 +115,15 @@ most 0.18 troops per cast).
   cast. Its Arrows trade about even (cost 3) and its Fireballs below cost
   (4), so stacking costs c3 little against it. A stronger stacking signal
   needs an opponent or reward that punishes it harder.
-- The first comparison's design (November 29, for the owner's decision) is
-  the [card-choice entropy bonus](EDGER_CARD_ENTROPY_COMPARISON.md). Its
+- The first comparison's design (November 29; approved by the owner
+  December 3) is the [card-choice entropy bonus](EDGER_CARD_ENTROPY_COMPARISON.md). Its
   training record shows that c3's BC parent played Giant and the spells, and
-  RL removed them.
+  RL removed them. Its dose screen (December 3) found no β that kept Giant,
+  and in deterministic play the bonus became Arrows spam, so it stopped
+  before the freeze. On December 8 the owner closed it there and chose
+  approach (b) next: its design must first show that its scripted opponent
+  gets materially better spell trades against live c3 than the existing
+  opponents (above), and then test in a paired comparison whether the trained
+  policy gives up fewer profitable spell targets in held-out matches while
+  keeping its match strength. A card-use treatment that rewards the value of
+  a spell or Giant play stays a separate proposal.
