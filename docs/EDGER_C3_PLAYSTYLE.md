@@ -127,3 +127,7 @@ most 0.18 troops per cast).
   policy gives up fewer profitable spell targets in held-out matches while
   keeping its match strength. A card-use treatment that rewards the value of
   a spell or Giant play stays a separate proposal.
+- The second comparison's design (approved December 8) is
+  the [stack punisher](EDGER_STACK_PUNISHER_COMPARISON.md): a training-only
+  wrapper that spells the policy's troops whenever the best cast is worth at
+  least its cost plus a margin, checked against live c3 before any training.

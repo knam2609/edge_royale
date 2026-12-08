@@ -479,8 +479,7 @@ The owner closed the comparison at the dose screen and chose (b) next.
   1.0 elixir of troop value per cast, below the 1.5 guard. The three-parent
   match scores are too noisy to rank the doses; the card-use results are
   enough to stop.
-- **Next: a design for (b)**, opponents that punish stacking, for the owner's
-  approval. Before any training it must show that its scripted opponent gets
+- **Next: the approved design for (b)**, [opponents that punish stacking](EDGER_STACK_PUNISHER_COMPARISON.md) (December 8). Before any training it must show that its scripted opponent gets
   materially better spell trades against live c3 than the existing opponents
   do (in the [baseline](EDGER_C3_PLAYSTYLE.md) the heuristic took 2.90 elixir
   of value per Arrows cast and 2.57 per Fireball; the retired v1 3.08 per

@@ -1,0 +1,374 @@
+# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026)
+
+**Status: design approved December 8, 2026. Nothing has
+been implemented, played or trained.** This is approach (b) of
+`progress.md` Next Task 2 (improve c3 from the owner's November 28
+play-test), which the owner chose on December 8 after closing the
+[card-entropy comparison](EDGER_CARD_ENTROPY_COMPARISON.md#owner-decision-december-8-2026)
+at its dose screen. The owner set two requirements:
+
+1. Before any training, verify that the scripted opponent gets materially
+   better spell trades against live c3 than the existing opponents do.
+2. Then a paired comparison tests whether the trained policy gives up fewer
+   profitable spell targets in held-out matches while keeping its match
+   strength.
+
+Every figure below is read from saved outputs (`PB`, `CP` and `CE`'s unused
+plans) by `~/edge_royale-runs/20261208-stack-punisher-design.noindex/figures.py`.
+
+## Summary
+
+- **Today's opponents spell c3's stacks at a loss.** Against live c3 the
+  retired v1's Arrows take 3.08 elixir of troop value per cast and the
+  heuristic's 2.90 (cost 3); their Fireballs take 3.01 and 2.57 (cost 4). Per
+  game, their spells take back 0.51 and 4.03 elixir less troop value than they
+  cost. c3's training saw only these two opponents, so stacking cost it little.
+- **Training opponent: a stack punisher.** It wraps each training opponent:
+  whenever Arrows or Fireball is in its hand and affordable, and the best cast
+  on the other side's troops is worth at least the spell's cost plus a margin m,
+  it casts there. Otherwise the base bot plays unchanged. It lives only in the
+  training harness (`scripts/`), never in the shipped game.
+- **Opponent check first (requirement 1).** Live c3 plays the wrapped retired v1
+  and heuristic on the baseline's seeds at m = 1 and m = 2. The smallest m at
+  which both opponents beat their base by a set bar continues; if neither m
+  does, the comparison stops and returns to the owner.
+- **Comparison (requirement 2).** 24 parent pairs (`CE`'s unused population).
+  Arm A is the measured recipe, and arm B is the same with every training
+  opponent wrapped. The endpoints are the match score with the −0.05 margin
+  and the profitable spell-target share of the child's troops in held-out
+  matches.
+- **A warning from the record:** across the 12 runs of c3's recipe, runs that
+  stacked less tended to play weaker (correlation +0.86 between the stacking
+  share and the match score). The three least-stacked runs were the three
+  weakest, and two of them spent their elixir spamming Arrows rather than on
+  troops. Less stacking can come from fewer troops rather than better
+  spacing, so the match margin carries much of the weight here.
+- **No child is a candidate.** If (b) carries, the next step is a candidate
+  campaign design with the punisher mix.
+- **Cost:** about 7 hours local, including the opponent check (about 5
+  minutes), which runs first and can stop everything.
+
+## What the record shows
+
+### Today's opponents trade at about cost or below
+
+c3 on the baseline's development seeds (`PB`, 200 pairs per opponent). Troop
+value is the playstyle diagnostics' measure: each troop hit is worth its
+card's elixir per unit times the share of its max HP the spell removed. The
+net trade is casts per game × (value per cast − cost), summed over both
+spells; tower damage is left out.
+
+| Opponent | Arrows a game | Value per Arrows cast | Fireballs a game | Value per Fireball | Net troop trade a game | c3's score |
+| --- | --- | --- | --- | --- | --- | --- |
+| Retired v1 | 3.38 | 3.08 | 0.80 | 3.01 | −0.51 | 0.917 |
+| Heuristic | 3.89 | 2.90 | 2.54 | 2.57 | −4.03 | 0.960 |
+| Aggressive | 1.09 | 0.15 | 0 | — | −3.10 | 0.895 |
+
+The heuristic aims only at enemy positions and midpoints of nearby pairs,
+casts when its own score (damage, kills, tower chip, minus cost) passes a
+threshold, and spends Fireball on towers as well (48 tower damage per cast).
+The retired v1 chooses among every tile with its learned v1 policy (its troop
+placements use the legacy shortlist).
+
+### c3's training saw only these opponents
+
+c3's plan gave 624 of 768 pairs to the retired v1 and 144 to the heuristic.
+The unused plans r42–r65 have the same mix: 14,726 retired-v1 and 3,706
+heuristic pairs (133–183 heuristic pairs per plan). So the recipe already
+trains against both opponents' spells, which trade at about cost against c3.
+
+### Stacking went with strength in c3's recipe
+
+The stacking share below is the mean of the Arrows and Fireball
+profitable-target shares of the candidate's troops: the share of
+once-a-second samples at which the best cast of that spell on its living
+troops, over every tile, is worth at least its cost. It is averaged over the
+retired v1, the heuristic and aggressive. c3's is 0.196.
+
+- Over the 12 `CC` runs (`CP`, 1,200 games each): mean 0.164, SD 0.026,
+  range 0.109–0.196. c3 is the most stacked.
+- Its correlation with the primary score is +0.86. The three least-stacked
+  runs (c1 0.109, c12 0.124, c4 0.149) are the three weakest (0.779, 0.834,
+  0.818). c4 and c12 cast Arrows at almost nothing and deploy 34.5–35.3 cards
+  a game against 24.2–30.3 for the rest; across the 12 runs the share's
+  correlation with deployments per game is −0.63.
+
+So in this recipe, less stacking came with weaker play, probably partly
+because elixir went to Arrows rather than troops (troops on the board are not
+measured directly). The comparison can only show whether a punishing
+opponent lowers stacking **while** keeping strength; the share alone does not
+mean better play.
+
+## The opponent: stack punisher
+
+`punish:<base>`, for base `edger` (the retired v1, as the harness plays it)
+or `edger_heuristic`, with a margin m. It is a training and evaluation
+opponent only, in `scripts/`. No file under `src/` imports it. It is not a
+bot level, benchmark baseline or player-facing option, and the shipped game,
+`selectBotDecision` and the benchmark gate do not change.
+
+- **When it decides:** at each of the base bot's decision ticks (both bases
+  decide every tick, with the one-tick delay).
+- **Rule:** for each of Arrows and Fireball that is in its hand with enough
+  elixir, find the best cast on the other side's living troops over every tile
+  centre of the arena, at their current positions. This is the playstyle
+  diagnostics' `bestSpellCast`, extended to return the tile; towers are left
+  out. If the best value is at least the spell's cost + m, cast that spell at
+  that tile. If both qualify, take the larger value − cost (Arrows on a tie).
+  Among equal tiles, take the first in the arena's tile order.
+- **Otherwise the base bot decides, unchanged**, its own spells included. The
+  delay roll and the bot's random stream are used exactly as before, so with m
+  = ∞ the wrapped bot plays the base bot's games exactly.
+- **Aim is at current positions.** Arrows lands 0.8 s after the cast and
+  Fireball travels at 10 tiles a second after 0.3 s, so moving troops may
+  leave the radius. The check measures value **at impact**, so poor aim fails
+  the check rather than reaching training.
+
+The rule reads only engine state (troop positions and HP, its own hand and
+elixir), like the scripted bots.
+
+## Opponent check (before any training)
+
+- **Games:** the promoted c3 artifact (`26a56150…`), deterministic, learned
+  cadence, on `PB`'s seed plan, development set, 200 pairs, against
+  `punish:edger` and `punish:edger_heuristic` at m = 1 and m = 2 (four
+  evaluations). First, the unwrapped retired v1 and heuristic are replayed and
+  must equal `PB`'s games exactly (action-stream and final-state hashes);
+  otherwise stop and report.
+- **Bar ("materially better"), per wrapped opponent
+  against its own base in `PB`:**
+  - its Arrows troop value per landed cast, pooled over all its Arrows casts,
+    at least 1.0 elixir above its base's (retired v1: at least 4.08;
+    heuristic: at least 3.90); and
+  - its net troop trade per game at least 2.0 elixir above its base's (retired
+    v1: at least +1.49; heuristic: at least −2.03). This second part stops a
+    rule that casts the same spells less often from passing on per-cast value
+    alone.
+- **Rule:** take m = 1 if both wrapped opponents pass; otherwise m = 2 if both
+  pass; otherwise stop and return to the owner. The smaller m comes first
+  because it casts more often, so it punishes more stacks.
+- **Reported, choosing nothing:** the override's own casts per game and value
+  per cast, Fireball's per-cast value, tower damage per cast, c3's score
+  against each wrapped opponent, and c3's stacking share. Every evaluation
+  must pass its repeat and legality checks, with 0 illegal attempts by
+  either side.
+- The check plays only live c3, which is outside the comparison's
+  population.
+
+## Question
+
+Does training against opponents that punish stacking make the trained policy
+give up fewer profitable spell targets in held-out matches, at a match cost
+below 0.05?
+
+## Design
+
+### Treatment
+
+`train-arm --opponent-mix stack-punish --punish-margin m*` (new; the default
+mix stays `plan`): every training pair plays its plan opponent wrapped, so
+`punish:edger` for the plan's retired-v1 pairs and `punish:edger_heuristic`
+for its heuristic pairs. The plan, its seeds and its allocation draws are
+unchanged. m* comes from the opponent check. The mix and m are recorded per
+arm, in checkpoints and in each collected pair's opponent label. Neither can
+change within an arm or across a resume.
+
+**Why wrap both opponents** rather than put the
+punisher only in the heuristic's slot (about 20% of pairs): wrapping keeps
+each opponent's troop play and changes only its spell punishment, in every
+training game. With one slot, about four in five games would be unchanged,
+and those games already contain spells at about cost.
+
+### Population
+
+- **24 pairs (see Size), on `CE`'s unused population:** BC seeds
+  20260760–20260783 with `FR`'s BC command (`bc --seed <s> --epochs 6` on the
+  v4 subset cache), each through `initialize-full-grid`, and plans r42–r65.
+  Nothing in it was trained. `CE` read only its seed values (the seed ledger),
+  and no document or run reports any output from it. On December 8 the owner
+  asked to keep its artifacts and seeds in `CE`.
+- **Arm A (control):** the measured recipe, as in `CC` and `CE`: learned
+  cadence, `full` loss, reward v1, plan mix, 24 iterations × 32 pairs (1,536
+  updates), torch seed 20260926, full grid.
+- **Arm B:** the same, with `--opponent-mix stack-punish --punish-margin m*`.
+- **Built-in checks:**
+  - A and B start from the same parent (checksums).
+  - Before the freeze, on an out-of-population parent (`FR`'s r6 parent through
+    `initialize-full-grid`, plan r6), arm B with m = ∞ must reproduce arm A's
+    iteration-0 games exactly (64 of 64 action-stream and final-state hashes).
+    This shows that the wrapper changes nothing but its spells.
+  - Before the freeze, arm A on c3's parent and plan (`CC`'s `b0-s20260750`,
+    r32) must again end on c3's final weights exactly, from the new source.
+  - Every training and evaluation game has 0 illegal attempts by either side.
+
+B's iteration-0 games differ from A's by design (different opponents), so the
+tenth comparison's "iteration 0 equal" check does not apply.
+
+### Evaluation
+
+Held-out matches: each final child, deterministic, learned cadence, on the
+development seeds of the baseline's plan (disjoint from every training plan),
+200 pairs (400 games) against each of the **unwrapped** retired v1, heuristic
+and aggressive, 1,200 games a child, as in the tenth comparison. c3, the `CC`
+runs and the card-entropy screen children are directly comparable on these
+seeds.
+
+Also, descriptive only: 200 pairs against
+`punish:edger_heuristic` at m*, on the same seeds as the check, so c3's check
+games are the reference. It is arm B's training opponent, not a held-out one.
+
+Every evaluation must pass its repeat and legality checks.
+
+### Endpoints
+
+n pairs, two-sided 95% t intervals with n − 1 df.
+
+- **Match (primary):** d = B − A in the primary score, the equal-weight mean of
+  the three held-out opponents' scores. Against the −0.05 margin: "within
+  margin" if the lower bound is above −0.05, "beyond margin" if the upper
+  bound is below −0.05, otherwise "cost unresolved". The eighth comparison's
+  direction and size labels are reported too.
+- **Stacking (required to carry):** v = A − B in the
+  stacking share (the mean of the Arrows and Fireball profitable-target shares
+  of the child's troops, equal-weighted over the three held-out opponents;
+  c3 0.196). v is "punishers reduce it" if its lower bound is above 0, "control
+  lower" if its upper bound is below 0, and otherwise "unresolved".
+- **Descriptive, no labels** (per child, per arm, and paired):
+  - each spell's profitable-target share, mean best value and the most troops
+    one Arrows reaches;
+  - deployments per game, by card, troops and spells apart (to see whether a
+    lower share comes from fewer troops);
+  - the troop value the opponents' spells take per cast and per game;
+  - card use: hand shares, the clog share, spell casts and their value per
+    cast;
+  - sameness: first-play and first-three distinct counts and modal shares,
+    tile entropy per card, the west-lane share;
+  - each opponent's score, and the score and stacking share against the
+    punisher;
+  - policy diagnostics, and per iteration the training games' results by
+    opponent.
+
+### Decision (fixed before output)
+
+- **Carry (b)** if d is "within margin" and v is "punishers reduce it", after
+  the validity checks. Carrying means the next step is the design of a
+  candidate campaign with the punisher mix. That needs the campaign tooling to
+  accept it (`CANDIDATE_RECIPE` refuses any other mix today), fresh
+  provenance, a selection rule, the full evaluation and the owner's promotion
+  decision.
+- v "punishers reduce it" with d "cost unresolved": do not carry. Report it;
+  a larger follow-up needs its own design.
+- d "beyond margin": do not carry, and report the trade-off.
+- v "unresolved" or "control lower": training against the punisher at m* does
+  not reduce stacking. Report it; the owner chooses what comes next (for
+  example the value-based card-use proposal, or the sameness comparison).
+- **Every outcome:** no child is a promotion candidate, and every export stays
+  `diagnostic_only_not_promotable`. c3 stays live.
+
+### Failures
+
+As in the eighth to tenth comparisons:
+- an infrastructure failure gets one retry with identical settings;
+- a collapse or non-finite stop is a recipe outcome, scored with the last good
+  actor;
+- an engineering-invalid child (parity, illegal action, nondeterminism) blocks
+  the carry decision and the favourable labels;
+- a missing primary score or stacking share makes the result incomplete, with
+  no labels;
+- no run is removed or replaced for its score.
+
+### Size
+
+Planning figures (noncentral t, two-sided α = 0.05; `figures.py`).
+
+**Match.** Same recipe, margin and size as the tenth comparison's design, so
+its figures hold. At 24 pairs, d's half-width is 0.024 with the eighth
+comparison's paired SD (0.058), and a treatment that costs nothing is "within
+margin" with probability 0.98 (0.82 at the sixth's SD of 0.082).
+
+**Stacking.** The share's SD between independent runs is 0.026 (`CP`), so v's
+SD lies between about 0.026 (strong pairing) and 0.037 (none). Chance that v
+is "punishers reduce it":
+
+| True v | 12 pairs, SD 0.026 | 12 pairs, SD 0.037 | 24 pairs, SD 0.026 | 24 pairs, SD 0.037 |
+| --- | --- | --- | --- | --- |
+| 0.01 | 0.23 | 0.14 | 0.44 | 0.25 |
+| 0.02 | 0.68 | 0.41 | 0.95 | 0.72 |
+| 0.03 | 0.95 | 0.73 | 1.00 | 0.97 |
+| 0.04 | 1.00 | 0.93 | 1.00 | 1.00 |
+
+A v of 0.02 is about a tenth of c3's share. Like the clog share, this
+measure's spread comes mostly from a few runs (c1, c12, c4), so it is far from
+normal.
+
+**Selected size: 24 pairs**, the population `CE` prepared: a
+reduction of a tenth (v = 0.02) resolves with probability 0.72–0.95 at 24
+pairs and 0.41–0.68 at 12. 12 pairs (BC seeds 20260760–20260771, plans
+r42–r53) cost about 2.5 hours less.
+
+### Cost
+
+| Stage | 24 pairs | 12 pairs |
+| --- | --- | --- |
+| Opponent check (2 replays of `PB`, 4 evaluations) | about 5 min | about 5 min |
+| Wrapper equivalence (m = ∞) and reproduction of c3 | about 15 min | about 15 min |
+| BC parents (about 3 min each) | about 72 min | about 36 min |
+| Arms (about 7 min each, two at a time; the wrapper's cost is measured in the preflight and assumed at most 20%) | about 200 min | about 100 min |
+| Held-out evaluations (1,200 games, about 1.5 min each) | about 72 min | about 36 min |
+| Punisher evaluations (400 games, about 0.5 min each) | about 24 min | about 12 min |
+| `npm test`, preflight and analysis dry run | about 15 min | about 15 min |
+| **Total, local only** | **about 7 hours** | **about 4.5 hours** |
+
+The `train-arm` and BC times are from `CC` and `CE`, the evaluation time from
+the pilot.
+
+## Before freezing
+
+- **Code, with tests:**
+  - the punisher in a `scripts/` module (no import from `src/`), with
+    `bestSpellCast` extended to return the tile. Tests show that it picks
+    the best tile by hand computation on constructed boards, breaks ties as
+    stated, casts only affordable spells in hand, and that its casts are
+    always accepted by the engine;
+  - with m = ∞ the wrapped bot plays the base bot's games exactly, including
+    its random stream;
+  - `evaluate --opponent punish:<base> --punish-margin m`;
+  - `train-arm --opponent-mix stack-punish --punish-margin m`, recorded and
+    fixed per arm and across a resume, and refused by the candidate recipe;
+  - the shipped bots, `selectBotDecision` and the benchmark gate unchanged.
+- `PYTHON=/usr/local/bin/python3 npm test` on this host.
+- **The opponent check**, which sets m* or stops the comparison.
+- The wrapper equivalence and the reproduction of c3, both outside the
+  population, and a fresh run of `CE`'s seed ledger, since plans r42–r65
+  must still miss every seed used since December 3.
+- A dry run of the analysis on synthetic results covering every label and
+  decision path.
+- One `FROZEN.txt` binding the plan, runner, analysis, source, parents' BC
+  command, m* and inputs, before any comparison output.
+
+## What it does not test
+
+- When Giant and the spells are worth playing: the value-based card-use
+  proposal, which the owner kept separate on December 8. Card use is reported
+  here.
+- Opening and lane sameness (a later comparison, after (b)), play-time
+  sampling, or the reward.
+- Better-aimed punishers (leading moving troops), other margins, or a
+  punisher with its own troop play.
+- Play against humans, more than 1,536 updates, or the production learner.
+
+## Decision on December 8, 2026
+
+1. Wrap both the retired v1 and the heuristic in arm B, preserving the plan's opponent allocation.
+2. Require each wrapper to improve on its own base by at least 1.0 elixir of troop value per landed Arrows cast and 2.0 elixir of combined net spell trade per game. Choose the smallest common passing margin from 1 and 2. Stop before training if neither qualifies.
+3. Use all 24 pairs from the unused entropy-comparison population. Keep the −0.05 match-score margin.
+4. Give Arrows and Fireball equal weight in the held-out stacking endpoint. Apply the paired interval rules for both match strength and stacking before carrying the treatment forward.
+5. Evaluate every child against the wrapped heuristic at the selected margin and report those results descriptively.
+
+## Validation
+
+Docs only; no code changed and nothing was played or trained. Figures:
+`/usr/local/bin/python3 -I figures.py` in
+`~/edge_royale-runs/20261208-stack-punisher-design.noindex/` (reads `PB`'s
+and `CP`'s evaluation files and the `training_opponents` lists of `CE`'s plans
+r42–r65; writes `figures.json`; `SHA256SUMS` covers 4 files).
