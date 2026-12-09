@@ -112,7 +112,7 @@ export function runCadenceSpec(spec) {
     edgerBotModel: EDGER_RETIRED_V1_MODEL,
     // A punish:<base> opponent's margin, as JSON records it (a number or "inf").
     punishMargin: spec.punish_margin === undefined ? null : punishMarginFromRecord(spec.punish_margin),
-    // Its variant when not the December 8 punisher (evaluate only).
+    // Its variant when not the December 8 punisher.
     punishVariant: spec.punish_variant ?? null,
     mode: spec.kind === "collect" ? "sample" : "deterministic",
     recordRows: spec.kind === "collect",
@@ -143,9 +143,14 @@ export function runCadenceSpec(spec) {
           ? { opponent_stratum: spec.opponent_stratum, opponent_model_sha256: spec.opponent_model_sha256 }
           : {}),
         // Stack-punisher games name their base bot as the critic stratum and
-        // record the margin beside the opponent label.
+        // record the margin (and a variant other than the default) beside
+        // the opponent label.
         ...(spec.punish_margin !== undefined
-          ? { opponent_stratum: spec.opponent_stratum, punish_margin: spec.punish_margin }
+          ? {
+              opponent_stratum: spec.opponent_stratum,
+              punish_margin: spec.punish_margin,
+              ...(spec.punish_variant !== undefined ? { punish_variant: spec.punish_variant } : {}),
+            }
           : {}),
         cadence: spec.cadence,
         mode: "sample",

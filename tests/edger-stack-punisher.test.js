@@ -581,7 +581,9 @@ test("train-arm refuses a stack-punish arm without a valid margin before doing a
       [["--opponent-mix", "snapshot-league", "--punish-margin", "1"], /--punish-margin goes with --opponent-mix stack-punish/],
       [["--opponent-mix", "stack-punish", "--punish-margin", "-1"], /--punish-margin must be a non-negative number or inf/],
       [["--opponent-mix", "stack-punish", "--punish-margin", "1", "--snapshot-every", "1"], /--snapshot-every needs --opponent-mix snapshot-league/],
-      [["--opponent-mix", "stack-punish", "--punish-margin", "1", "--punish-variant", "impact-sole"], /train-arm does not take --punish-variant/],
+      [["--punish-variant", "impact-sole"], /--punish-variant goes with --opponent-mix stack-punish/],
+      [["--opponent-mix", "stack-punish", "--punish-margin", "1", "--punish-variant", "x"], /--punish-variant must be one of/],
+      [["--opponent-mix", "stack-punish", "--punish-margin", "1", "--punish-variant"], /--punish-variant needs a value/],
     ];
     for (const [extra, pattern] of cases) {
       const result = trainArm(extra);
@@ -597,7 +599,7 @@ test("train-arm refuses a stack-punish arm without a valid margin before doing a
   }
 });
 
-test("a stack-punish arm records its margin, refuses another on resume, and at m = inf trains as the plan arm", () => {
+test("a stack-punish arm records its margin and variant, refuses another on resume, and at m = inf trains as the plan arm", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "edger-stack-punisher-train-"));
   try {
     const python = (argv) => {
@@ -688,6 +690,50 @@ test("a stack-punish arm records its margin, refuses another on resume, and at m
       "print(json.dumps([c.get('opponent_mix'), c.get('punish_margin'), 'opponent_mix' in p, 'punish_margin' in p]))",
     ].join("\n")]);
     assert.deepEqual(JSON.parse(recorded), ["stack-punish", 0, false, false]);
+
+    // The December 9 redesign: the variant is recorded wherever the margin is,
+    // fixed across a resume, and every opponent spell is the punisher's.
+    const sole = path.join(directory, "B-sole");
+    const soleExtra = ["--opponent-mix", "stack-punish", "--punish-margin", "0", "--punish-variant", "impact-sole"];
+    assert.equal(trainArm(sole, 2, [...soleExtra, "--interrupt-after-iteration", "0"]).status, 75);
+    for (const switched of [extra, ["--opponent-mix", "stack-punish", "--punish-margin", "0", "--punish-variant", "decision-shared"]]) {
+      const refused = trainArm(sole, 2, [...switched, "--start-iteration", "1"]);
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /cannot resume: the opponent mix or snapshot settings differ/);
+    }
+    const soleResumed = trainArm(sole, 2, [...soleExtra, "--start-iteration", "1"]);
+    assert.equal(soleResumed.status, 0, soleResumed.stderr);
+    const soleStatus = read(path.join(sole, "arm-status.json"));
+    assert.equal(soleStatus.stop_reason, "completed");
+    assert.deepEqual([soleStatus.opponent_mix, soleStatus.punish_margin, soleStatus.punish_variant], ["stack-punish", 0, "impact-sole"]);
+    assert.equal("punish_variant" in status, false, "the December 8 arm records no variant");
+    let soleCasts = 0;
+    for (const [iteration, base] of [[0, "edger_heuristic"], [1, "edger"]]) {
+      const collection = read(path.join(sole, `iter${iteration}`, "collection.json"));
+      assert.deepEqual([collection.opponent_mix, collection.punish_margin, collection.punish_variant], ["stack-punish", 0, "impact-sole"]);
+      for (const episode of collection.episodes) {
+        assert.deepEqual([episode.opponent, episode.opponent_stratum, episode.punish_margin, episode.punish_variant, episode.punisher_illegal_attempts],
+          [`punish:${base}`, base, 0, "impact-sole", 0]);
+        const header = read(path.join(sole, `iter${iteration}`, "episode-headers", path.basename(episode.header)));
+        assert.deepEqual([header.opponent, header.opponent_stratum, header.punish_margin, header.punish_variant],
+          [`punish:${base}`, base, 0, "impact-sole"]);
+      }
+      const opponentSpells = collection.sampled_play_summary.playstyle_diagnostics.sides.opponent.casts;
+      const punisherSpells = collection.sampled_play_summary.punisher.spells;
+      for (const spellId of ["arrows", "fireball"]) {
+        assert.equal(opponentSpells[spellId].casts, punisherSpells[spellId].landed_casts, `${iteration} ${spellId}`);
+        soleCasts += punisherSpells[spellId].casts;
+      }
+      const learner = read(path.join(sole, `iter${iteration}`, "learner-metrics.json"));
+      assert.deepEqual([learner.opponent_mix, learner.punish_margin, learner.punish_variant], ["stack-punish", 0, "impact-sole"]);
+    }
+    assert.ok(soleCasts > 0, "m = 0 punishes the sampled parent's troops");
+    const soleRecorded = python(["-c", [
+      "import json, torch",
+      `c = torch.load(${JSON.stringify(path.join(sole, "iter1", "checkpoint.pt"))}, map_location='cpu', weights_only=False)`,
+      "print(json.dumps([c.get('opponent_mix'), c.get('punish_margin'), c.get('punish_variant')]))",
+    ].join("\n")]);
+    assert.deepEqual(JSON.parse(soleRecorded), ["stack-punish", 0, "impact-sole"]);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

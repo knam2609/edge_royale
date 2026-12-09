@@ -158,7 +158,8 @@ export const SNAPSHOT_LEAGUE_SCHEMA = "edger_v2_snapshot_league_v1";
 export const SNAPSHOT_LEAGUE_STRATUM = "edger";
 export const SNAPSHOT_LEAGUE_MAX_SNAPSHOTS = 7;
 // stack-punish (eleventh comparison): every plan pair plays its opponent
-// wrapped as punish:<base> at the arm's --punish-margin.
+// wrapped as punish:<base> at the arm's --punish-margin (and, if given, its
+// --punish-variant).
 export const OPPONENT_MIXES = Object.freeze(["plan", "snapshot-league", STACK_PUNISH_MIX]);
 
 export function snapshotLeagueBucket(allocation) {
@@ -1464,12 +1465,17 @@ export function collectionSpecs({
   fireballAim = false,
   // Eleventh comparison: the recorded margin of a stack-punish arm (a number
   // or "inf"); each pair then plays its plan opponent as punish:<base>, and
-  // the base names the critic stratum.
+  // the base names the critic stratum. `punishVariant` is null for the
+  // December 8 punisher, else the variant (impact-sole).
   punishMargin = null,
+  punishVariant = null,
 }) {
   assertRewardVersion(rewardVersion);
   if (punishMargin !== null && selections) {
     throw new Error("a stack-punish collection has no snapshot league selections");
+  }
+  if (punishVariant !== null && (punishMargin === null || parsePunishVariant(punishVariant) === DEFAULT_STACK_PUNISHER_VARIANT)) {
+    throw new Error("a punish variant goes with a stack-punish margin, and the default variant is recorded by omission");
   }
   const start = iteration * pairsPerIteration;
   const seeds = plan.training.slice(start, start + pairsPerIteration);
@@ -1504,7 +1510,11 @@ export function collectionSpecs({
         reward_version: rewardVersion,
         ...(fireballAim ? { fireball_aim: true } : {}),
         ...(punishMargin !== null
-          ? { punish_margin: punishMargin, opponent_stratum: plan.training_opponents[start + pairIndex] }
+          ? {
+              punish_margin: punishMargin,
+              ...(punishVariant !== null ? { punish_variant: punishVariant } : {}),
+              opponent_stratum: plan.training_opponents[start + pairIndex],
+            }
           : {}),
         ...(snapshot
           ? {
@@ -1531,6 +1541,7 @@ async function collect({
   snapshotLeague = null,
   fireballAimOut = null,
   punishMargin = null,
+  punishVariant = null,
 }) {
   const specs = collectionSpecs({
     plan, iteration, pairsPerIteration, modelPath, modelSha256: sha256File(modelPath), cadence, outDir, rewardVersion,
@@ -1538,6 +1549,7 @@ async function collect({
     pool: snapshotLeague?.pool ?? [],
     fireballAim: fireballAimOut !== null,
     punishMargin,
+    punishVariant,
   });
   const started = Date.now();
   const results = await runCadenceSpecs(specs, { workers, onResult: progress(`collect it${iteration} ${cadence}`) });
@@ -1588,6 +1600,7 @@ async function collect({
         ? {
             opponent_stratum: result.stats.punisher.base,
             punish_margin: result.punish_margin,
+            ...(result.punish_variant ? { punish_variant: result.punish_variant } : {}),
             punisher_casts: Object.fromEntries(STACK_PUNISHER_SPELLS.map((spellId) =>
               [spellId, result.stats.punisher.casts[spellId].casts])),
             punisher_illegal_attempts: result.stats.punisher.illegal_attempts,
@@ -1606,6 +1619,7 @@ async function collect({
         }
       : {}),
     ...(punishMargin !== null ? { opponent_mix: STACK_PUNISH_MIX, punish_margin: punishMargin } : {}),
+    ...(punishVariant !== null ? { punish_variant: punishVariant } : {}),
   };
   writeJson(out, collection);
   if (fireballAimOut !== null) {
@@ -1894,18 +1908,19 @@ async function commandTrainArm(args) {
     throw new Error("--snapshot-every needs --opponent-mix snapshot-league");
   }
   const snapshotLeague = opponentMix === "snapshot-league";
-  // Eleventh comparison: the stack punisher's margin, fixed per arm.
-  if (args["punish-variant"] !== undefined) {
-    // The redesign (December 9) is an evaluation opponent until its opponent
-    // check passes; a stack-punish arm plays the December 8 punisher.
-    throw new Error("train-arm does not take --punish-variant: only evaluate plays the impact-sole punisher");
-  }
+  // Eleventh comparison: the stack punisher's margin and variant, fixed per
+  // arm. The default variant (December 8) is recorded by omission, so its
+  // arms write what they wrote before.
   if ((opponentMix === STACK_PUNISH_MIX) !== (args["punish-margin"] !== undefined)) {
     throw new Error(`--punish-margin goes with --opponent-mix ${STACK_PUNISH_MIX}, and only with it`);
   }
   const punishMargin = opponentMix === STACK_PUNISH_MIX
     ? punishMarginRecord(parsePunishMargin(args["punish-margin"]))
     : null;
+  if (args["punish-variant"] !== undefined && punishMargin === null) {
+    throw new Error(`--punish-variant goes with --opponent-mix ${STACK_PUNISH_MIX}`);
+  }
+  const punishVariant = evaluationPunishVariant({ punishMargin, variant: args["punish-variant"] });
   if (punishMargin !== null) {
     for (const opponent of plan.training_opponents ?? []) {
       stackPunisherId(opponent);
@@ -1954,6 +1969,7 @@ async function commandTrainArm(args) {
         }
       : {}),
     ...(punishMargin !== null ? { opponent_mix: opponentMix, punish_margin: punishMargin } : {}),
+    ...(punishVariant !== null ? { punish_variant: punishVariant } : {}),
     started_at: new Date().toISOString(),
     iterations: [],
     stop_reason: null,
@@ -1975,6 +1991,7 @@ async function commandTrainArm(args) {
     }
     if ((previous.opponent_mix ?? "plan") !== opponentMix ||
         (previous.punish_margin ?? null) !== punishMargin ||
+        (previous.punish_variant ?? null) !== punishVariant ||
         JSON.stringify(previous.snapshot_league ?? null) !== JSON.stringify(status.snapshot_league ?? null)) {
       throw new Error("cannot resume: the opponent mix or snapshot settings differ from the interrupted run");
     }
@@ -2031,6 +2048,7 @@ async function commandTrainArm(args) {
       snapshotLeague: refresh,
       fireballAimOut: fireballAimDiagnostics ? path.join(iterationDir, "fireball-aim.json") : null,
       punishMargin,
+      punishVariant,
     });
     const record = {
       iteration,

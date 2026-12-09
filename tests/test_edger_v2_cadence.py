@@ -798,22 +798,47 @@ class CadenceLearnerTests(unittest.TestCase):
                 for name, mix in (("plan2", {}), ("m2", {"opponent_mix": "stack-punish", "punish_margin": 2}),
                                   ("inf", {"opponent_mix": "stack-punish", "punish_margin": "inf"}),
                                   ("league", {"opponent_mix": "snapshot-league"})):
-                    with self.assertRaisesRegex(ValueError, "opponent mix or punish margin changed within an arm"):
+                    with self.assertRaisesRegex(ValueError, "opponent mix, punish margin or punish variant changed within an arm"):
                         cadence.run_train_iteration(SimpleNamespace(**dict(after, collection=collection(name, **mix))))
                 cadence.run_train_iteration(SimpleNamespace(**after))
                 self.assertEqual(torch.load(root / "out1.pt", weights_only=False)["punish_margin"], 1)
                 # A plan arm cannot continue into a stack-punish collection either.
-                with self.assertRaisesRegex(ValueError, "opponent mix or punish margin changed within an arm"):
+                with self.assertRaisesRegex(ValueError, "opponent mix, punish margin or punish variant changed within an arm"):
                     cadence.run_train_iteration(SimpleNamespace(**dict(
                         arguments, checkpoint=str(root / "plain.pt"), iteration=1, out=str(root / "x.pt"),
                         collection=collection("m1b", opponent_mix="stack-punish", punish_margin=1))))
                 for mix, message in (({"punish_margin": 1}, "needs the stack-punish opponent mix"),
                                      ({"opponent_mix": "stack-punish", "punish_margin": -1}, "invalid punish margin"),
                                      ({"opponent_mix": "stack-punish", "punish_margin": True}, "invalid punish margin"),
-                                     ({"opponent_mix": "stack-punish"}, "invalid punish margin")):
+                                     ({"opponent_mix": "stack-punish"}, "invalid punish margin"),
+                                     ({"punish_variant": "impact-sole"}, "needs the stack-punish opponent mix"),
+                                     ({"opponent_mix": "stack-punish", "punish_margin": 1, "punish_variant": "decision-shared"},
+                                      "invalid punish variant"),
+                                     ({"opponent_mix": "stack-punish", "punish_margin": 1, "punish_variant": "x"},
+                                      "invalid punish variant")):
                     with self.assertRaisesRegex(ValueError, message):
                         cadence.run_train_iteration(SimpleNamespace(**dict(
                             arguments, out=str(root / "y.pt"), collection=collection("bad", **mix))))
+                # The December 9 redesign records its variant; an arm keeps it,
+                # and neither punisher's arm continues into the other's.
+                sole_mix = {"opponent_mix": "stack-punish", "punish_margin": 1, "punish_variant": "impact-sole"}
+                sole = dict(arguments, collection=collection("sole", **sole_mix),
+                            out=str(root / "sole.pt"), metrics_out=str(root / "sole.json"))
+                cadence.run_train_iteration(SimpleNamespace(**sole))
+                saved = torch.load(root / "sole.pt", weights_only=False)
+                for recorded in (saved, saved["metrics"], json.loads((root / "sole.json").read_text())):
+                    self.assertEqual({key: recorded[key] for key in cadence.STACK_PUNISH_KEYS}, sole_mix)
+                self.assertNotIn("punish_variant", torch.load(root / "punish.pt", weights_only=False))
+                for checkpoint, mix in (("sole.pt", {"opponent_mix": "stack-punish", "punish_margin": 1}),
+                                        ("punish.pt", sole_mix)):
+                    with self.assertRaisesRegex(ValueError, "punish variant changed within an arm"):
+                        cadence.run_train_iteration(SimpleNamespace(**dict(
+                            arguments, checkpoint=str(root / checkpoint), iteration=1, out=str(root / "z.pt"),
+                            collection=collection(f"switch-{checkpoint}", **mix))))
+                cadence.run_train_iteration(SimpleNamespace(**dict(
+                    sole, checkpoint=str(root / "sole.pt"), iteration=1, out=str(root / "sole1.pt"),
+                    metrics_out=str(root / "sole1.json"))))
+                self.assertEqual(torch.load(root / "sole1.pt", weights_only=False)["punish_variant"], "impact-sole")
 
     def test_heldout_capture_below_the_parent_is_flagged(self) -> None:
         def capture(rows: int, argmax: int, p: float | None) -> dict:

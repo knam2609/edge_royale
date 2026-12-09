@@ -61,9 +61,11 @@ LOSS_MODES = ("full", "critic_only", "value_detached", "critic_head")
 CRITIC_LOSS_MODES = ("critic_only", "critic_head")
 # Eleventh comparison: a collection whose plan opponents were all wrapped as
 # stack punishers (scripts/edger-stack-punisher.mjs) records this mix and its
-# margin; the learner records both in every checkpoint of the arm.
+# margin, and its variant unless it is the December 8 default; the learner
+# records them in every checkpoint of the arm.
 STACK_PUNISH_MIX = "stack-punish"
-STACK_PUNISH_KEYS = ("opponent_mix", "punish_margin")
+STACK_PUNISH_KEYS = ("opponent_mix", "punish_margin", "punish_variant")
+STACK_PUNISH_VARIANTS = ("impact-sole",)
 # Parameters a critic_head update may change; every other one is the actor's.
 CRITIC_HEAD_MODULES = ("value_head", "value_stratum_embedding")
 # Training reward potentials (scripts/edger-reward-core.mjs). Every episode in
@@ -817,14 +819,19 @@ def stack_punish_settings(collection: dict[str, Any]) -> dict[str, Any]:
     those arms write the same checkpoints as before.
     """
     if collection.get("opponent_mix") != STACK_PUNISH_MIX:
-        if "punish_margin" in collection:
+        if "punish_margin" in collection or "punish_variant" in collection:
             raise ValueError("a punish margin needs the stack-punish opponent mix")
         return {}
     margin = collection.get("punish_margin")
     if not (margin == "inf" or (isinstance(margin, (int, float)) and not isinstance(margin, bool)
                                 and math.isfinite(margin) and margin >= 0)):
         raise ValueError(f"invalid punish margin {margin!r}")
-    return {"opponent_mix": STACK_PUNISH_MIX, "punish_margin": margin}
+    settings = {"opponent_mix": STACK_PUNISH_MIX, "punish_margin": margin}
+    if "punish_variant" in collection:
+        if collection["punish_variant"] not in STACK_PUNISH_VARIANTS:
+            raise ValueError(f"invalid punish variant {collection['punish_variant']!r}")
+        settings["punish_variant"] = collection["punish_variant"]
+    return settings
 
 
 def run_train_iteration(args: argparse.Namespace) -> None:
@@ -887,7 +894,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         raise ValueError("collection and checkpoint action spaces differ")
     opponent_mix = stack_punish_settings(collection)
     if optimizer_restored and {key: checkpoint[key] for key in STACK_PUNISH_KEYS if key in checkpoint} != opponent_mix:
-        raise ValueError("opponent mix or punish margin changed within an arm")
+        raise ValueError("opponent mix, punish margin or punish variant changed within an arm")
     episode_paths = [Path(item["header"]) for item in sorted(collection["episodes"], key=lambda item: item["match_index"])]
 
     updates = []
