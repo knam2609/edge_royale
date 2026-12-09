@@ -112,6 +112,8 @@ export function runCadenceSpec(spec) {
     edgerBotModel: EDGER_RETIRED_V1_MODEL,
     // A punish:<base> opponent's margin, as JSON records it (a number or "inf").
     punishMargin: spec.punish_margin === undefined ? null : punishMarginFromRecord(spec.punish_margin),
+    // Its variant when not the December 8 punisher (evaluate only).
+    punishVariant: spec.punish_variant ?? null,
     mode: spec.kind === "collect" ? "sample" : "deterministic",
     recordRows: spec.kind === "collect",
     probeStride: spec.kind === "probe" ? spec.probe_stride : 0,

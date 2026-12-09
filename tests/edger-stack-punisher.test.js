@@ -8,18 +8,26 @@ import { fileURLToPath } from "node:url";
 
 import { enumerateLegalCardActions } from "../src/ai/botRuntime.js";
 import { validateEdgerV2PolicyModel } from "../src/ai/v2/policy.js";
-import { createProductionArena } from "../src/sim/productionMatch.js";
+import { DEFAULT_DECK } from "../src/sim/cards.js";
+import { createProductionArena, createProductionEngine } from "../src/sim/productionMatch.js";
 import { CARD_STATS } from "../src/sim/stats.js";
 import { EDGER_RETIRED_V1_MODEL } from "../scripts/edger-harness-opponents.mjs";
 import { arenaTileCentres, spellTroopValue } from "../scripts/edger-playstyle-core.mjs";
 import {
   STACK_PUNISHER_BASES,
+  STACK_PUNISHER_VARIANTS,
   STACK_PUNISH_MIX,
+  bestImpactSpellCast,
+  copyEngineForForecast,
+  createImpactForecaster,
   parsePunishMargin,
+  parsePunishVariant,
   punishMarginFromRecord,
   punishMarginRecord,
   selectStackPunisherCast,
+  spellImpactSteps,
   stackPunisherBase,
+  stackPunisherBaseActions,
   stackPunisherId,
 } from "../scripts/edger-stack-punisher.mjs";
 import { EDGER_V2_CADENCES, runEdgerV2CadenceMatch } from "../scripts/edger-v2-cadence-core.mjs";
@@ -28,6 +36,7 @@ import {
   buildCadenceSeedPlan,
   collectionSpecs,
   evaluationPunishMargin,
+  evaluationPunishVariant,
   summarizeStackPunisher,
 } from "../scripts/edger-v2-cadence-experiment.mjs";
 import { spawnNativePython } from "../scripts/python-runtime.mjs";
@@ -205,7 +214,7 @@ test("stack-punish collections wrap every plan opponent and name its base as the
   assert.throws(() => collectionSpecs({ ...options, punishMargin: 1, selections: [{}, {}] }), /no snapshot league selections/);
 });
 
-function match(opponentBotId, { seed, candidateActor, punishMargin = null, returnReplay = false }) {
+function match(opponentBotId, { seed, candidateActor, punishMargin = null, punishVariant = null, returnReplay = false }) {
   return runEdgerV2CadenceMatch({
     seed,
     candidateActor,
@@ -214,6 +223,7 @@ function match(opponentBotId, { seed, candidateActor, punishMargin = null, retur
     opponentBotId,
     edgerBotModel: EDGER_RETIRED_V1_MODEL,
     punishMargin,
+    punishVariant,
     returnReplay,
   });
 }
@@ -278,7 +288,206 @@ test("the punisher's casts are legal, accepted, attributed at impact and repeata
   assert.equal(summary.base, "edger");
   assert.equal(summary.punish_margin, 0);
   assert.equal(summary.games, 2);
-  assert.throws(() => summarizeStackPunisher(games), /one base and margin/);
+  assert.throws(() => summarizeStackPunisher(games), /one base, margin and variant/);
+});
+
+// A live production engine on which blue (the punished side) has deployed
+// `plays` ([tick, cardId, x, y]) and `ticks` have passed; red is the punisher.
+function liveBoard({ seed = 3, plays, ticks, redHand = ["arrows", "fireball", "knight", "giant"] }) {
+  const rest = (hand) => DEFAULT_DECK.filter((card) => !hand.includes(card));
+  const blueHand = ["archers", "goblins", "knight", "musketeer"];
+  const engine = createProductionEngine({
+    seed,
+    initialCardState: {
+      blue: { hand: blueHand, draw_pile: rest(blueHand) },
+      red: { hand: redHand, draw_pile: rest(redHand) },
+    },
+  });
+  engine.state.elixir.blue.elixir = 10;
+  engine.state.elixir.red.elixir = 10;
+  while (engine.state.tick < ticks) {
+    const tick = engine.state.tick + 1;
+    engine.step(plays.filter((play) => play[0] === tick).map(([, cardId, x, y]) =>
+      ({ type: "PLAY_CARD", tick, actor: "blue", cardId, x, y })));
+    engine.state.elixir.blue.elixir = 10;
+    engine.state.elixir.red.elixir = 10;
+  }
+  return engine;
+}
+
+function troopsNow(engine, team) {
+  return engine.state.entities
+    .filter((entity) => entity.team === team && entity.entity_type === "troop" && entity.hp > 0)
+    .map(({ id, cardId, x, y, hp, maxHp }) => ({ id, team, cardId, x, y, hp, maxHp }));
+}
+
+// Blue's troops walking toward red's side: a moving stack, so decision-time
+// and impact-time aims differ.
+const MARCH = [[1, "archers", 4.5, 24.5], [1, "goblins", 5.5, 24.5], [2, "knight", 4.5, 25.5], [3, "musketeer", 6.5, 26.5]];
+
+test("the forecast copy steps exactly as the live engine with no action, and leaves it untouched", () => {
+  const engine = liveBoard({ plays: MARCH, ticks: 30 });
+  const before = engine.getStateHash();
+  const copy = copyEngineForForecast(engine);
+  assert.equal(engine.getStateHash(), before);
+  assert.ok(troopsNow(engine, "blue").length >= 5);
+  for (let step = 1; step <= 80; step += 1) {
+    copy.step([]);
+    engine.step([]);
+    for (const team of ["blue", "red"]) {
+      assert.deepEqual(troopsNow(copy, team), troopsNow(engine, team), `step ${step} ${team}`);
+    }
+    assert.deepEqual(copy.state.pending_effects, engine.state.pending_effects);
+  }
+  // The forecaster reuses its copy until an action is played and checks the
+  // live troops against its forecast before each reuse.
+  const live = liveBoard({ plays: MARCH, ticks: 30 });
+  const forecaster = createImpactForecaster();
+  const ahead = forecaster.troopsAfter(live, "blue", 16);
+  for (let step = 1; step <= 16; step += 1) {
+    live.step([]);
+    assert.deepEqual(forecaster.troopsAfter(live, "blue", 0), troopsNow(live, "blue"), `step ${step}`);
+  }
+  assert.deepEqual(troopsNow(live, "blue"), ahead);
+  live.state.entities.find((entity) => entity.team === "blue" && entity.entity_type === "troop").hp -= 1;
+  live.step([]);
+  assert.throws(() => forecaster.troopsAfter(live, "blue", 0), /forecast diverged from the live engine/);
+});
+
+test("impact timing matches the engine's schedule for Arrows and every Fireball tile", () => {
+  const engine = liveBoard({ plays: MARCH, ticks: 20 });
+  const centres = arenaTileCentres(ARENA);
+  assert.equal(spellImpactSteps(engine.state, "red", "arrows", centres[0]), CARD_STATS.arrows.cast_delay_ticks);
+  const steps = new Set();
+  for (const centre of centres) {
+    for (const spellId of ["arrows", "fireball"]) {
+      const copy = copyEngineForForecast(engine);
+      copy.state.card_state.red.hand = [spellId, "knight", "giant", "goblins"];
+      copy.state.elixir.red.elixir = 10;
+      const tick = copy.state.tick + 1;
+      const expected = spellImpactSteps(copy.state, "red", spellId, centre);
+      copy.step([{ type: "PLAY_CARD", tick, actor: "red", cardId: spellId, x: centre.x, y: centre.y }]);
+      const played = copy.state.replay.events.find((event) => event.type === "card_played" && event.actor === "red");
+      assert.ok(played, `${spellId} at ${centre.x},${centre.y}`);
+      assert.equal(played.resolve_tick - tick, expected, `${spellId} at ${centre.x},${centre.y}`);
+      steps.add(`${spellId}:${expected}`);
+    }
+  }
+  assert.ok([...steps].filter((key) => key.startsWith("fireball")).length > 10, "Fireball travel varies by tile");
+});
+
+test("the impact-sole punisher aims at forecast positions and lands the forecast value", () => {
+  const engine = liveBoard({ plays: MARCH, ticks: 24, redHand: ["arrows", "knight", "giant", "goblins"] });
+  const forecaster = createImpactForecaster();
+  const steps = CARD_STATS.arrows.cast_delay_ticks;
+  const atImpact = forecaster.troopsAfter(engine, "blue", steps);
+  // Brute force over the forecast troops, as the decision-time rule over current ones.
+  const spell = CARD_STATS.arrows;
+  let expected = { value: 0, tile: null };
+  for (const centre of arenaTileCentres(ARENA)) {
+    let value = 0;
+    for (const entity of atImpact) {
+      if (Math.hypot(entity.x - centre.x, entity.y - centre.y) <= spell.radius_tiles + 1e-12) {
+        value += spellTroopValue(entity, entity.hp, spell);
+      }
+    }
+    if (value > expected.value) {
+      expected = { value, tile: centre };
+    }
+  }
+  assert.ok(expected.value >= 3, "the march is worth an Arrows cast at impact");
+  const best = bestImpactSpellCast({ engine, actor: "red", spellId: "arrows", forecaster });
+  assert.deepEqual(best, { ...expected, steps });
+  const decisionAim = selectStackPunisherCast({ engine, actor: "red", margin: 0 });
+  const cast = selectStackPunisherCast({
+    engine, actor: "red", margin: 0, variant: STACK_PUNISHER_VARIANTS.IMPACT_SOLE, forecaster,
+  });
+  assert.deepEqual(cast, { cardId: "arrows", ...expected.tile, value: expected.value, gain: expected.value - 3, impactSteps: steps });
+  assert.notDeepEqual([decisionAim.x, decisionAim.y], [cast.x, cast.y], "the troops move before impact");
+  // Cast it and play nothing else: the spell lands on the forecast troops.
+  const tick = engine.state.tick + 1;
+  engine.step([{ type: "PLAY_CARD", tick, actor: "red", cardId: "arrows", x: cast.x, y: cast.y }]);
+  while (engine.state.tick < tick + steps - 1) {
+    engine.step([]);
+  }
+  const hpBefore = new Map(troopsNow(engine, "blue").map((entity) => [entity.id, entity]));
+  engine.step([]);
+  const impact = engine.state.replay.events.find((event) => event.type === "spell_impact" && event.source_spell === "arrows");
+  assert.equal(impact.tick, tick + steps);
+  const landed = impact.impacted_entity_ids.filter((id) => hpBefore.has(id))
+    .reduce((total, id) => total + spellTroopValue(hpBefore.get(id), hpBefore.get(id).hp, spell), 0);
+  assert.ok(Math.abs(landed - cast.value) < 1e-9, `${landed} vs ${cast.value}`);
+  assert.throws(() => selectStackPunisherCast({ engine, actor: "red", margin: 0, variant: "impact-sole" }), /needs a forecaster/);
+  assert.throws(() => selectStackPunisherCast({ engine, actor: "red", margin: 0, variant: "x" }), /unknown stack punisher variant/);
+});
+
+test("the impact-sole variant is parsed strictly and removes only the spells from the base's plays", () => {
+  assert.equal(parsePunishVariant("impact-sole"), "impact-sole");
+  assert.equal(parsePunishVariant("decision-shared"), "decision-shared");
+  for (const value of ["", "impact", "sole", true]) {
+    assert.throws(() => parsePunishVariant(value), /--punish-variant must be one of decision-shared, impact-sole/, String(value));
+  }
+  assert.equal(evaluationPunishVariant({ punishMargin: 1, variant: undefined }), null);
+  assert.equal(evaluationPunishVariant({ punishMargin: 1, variant: "decision-shared" }), null);
+  assert.equal(evaluationPunishVariant({ punishMargin: "inf", variant: "impact-sole" }), "impact-sole");
+  assert.throws(() => evaluationPunishVariant({ punishMargin: null, variant: "impact-sole" }), /--punish-variant needs --opponent punish/);
+  assert.throws(() => evaluationPunishVariant({ punishMargin: 1, variant: true }), /needs a value/);
+  const actions = [
+    { type: "PLAY_CARD", cardId: "arrows", x: 1, y: 1 }, { type: "PLAY_CARD", cardId: "knight", x: 2, y: 2 },
+    { type: "PLAY_CARD", cardId: "fireball", x: 3, y: 3 }, { type: "PASS" },
+  ];
+  assert.equal(stackPunisherBaseActions(actions, "decision-shared"), actions);
+  assert.deepEqual(stackPunisherBaseActions(actions, "impact-sole"), [actions[1], actions[3]]);
+  const game = { seed: 1, candidateActor: "red", model: C3_MODEL, cadence: EDGER_V2_CADENCES.LEARNED, maxTicks: 40 };
+  assert.throws(() => runEdgerV2CadenceMatch({ ...game, opponentBotId: "edger", punishVariant: "impact-sole" }),
+    /a punish variant needs a punish:<base> opponent/);
+  assert.throws(() => runEdgerV2CadenceMatch({ ...game, opponentBotId: "punish:edger", punishMargin: 1, punishVariant: "x" }),
+    /--punish-variant must be one of/);
+});
+
+test("under impact-sole the punisher is the only spell caster, its forecasts are checked, and games repeat", () => {
+  const seen = { casts: 0, landed: 0, exact: 0 };
+  const games = [];
+  for (const base of STACK_PUNISHER_BASES) {
+    for (const [seed, candidateActor] of [[1836353410, "blue"], [1991499719, "red"]]) {
+      const options = { seed, candidateActor, punishVariant: "impact-sole", returnReplay: true };
+      const game = match(stackPunisherId(base), { ...options, punishMargin: 0 });
+      const repeat = match(stackPunisherId(base), { ...options, punishMargin: 0 });
+      assert.equal(repeat.action_stream_hash, game.action_stream_hash);
+      assert.equal(repeat.final_state_hash, game.final_state_hash);
+      games.push(game);
+      const { punisher } = game.stats;
+      assert.equal(game.punish_variant, "impact-sole");
+      assert.equal(punisher.variant, "impact-sole");
+      assert.equal(punisher.illegal_attempts, 0);
+      const opponentActor = candidateActor === "blue" ? "red" : "blue";
+      const played = game.replay.events.filter((event) => event.type === "card_played" && event.actor === opponentActor);
+      for (const spellId of ["arrows", "fireball"]) {
+        const own = punisher.casts[spellId];
+        const landed = punisher.impacts[spellId];
+        // Every spell the opponent played is the punisher's.
+        assert.equal(played.filter((event) => event.card_id === spellId).length, own.casts, `${base} ${spellId}`);
+        assert.equal(landed.casts, game.stats.playstyle_diagnostics.sides.opponent.casts[spellId].casts);
+        assert.ok(landed.forecast_exact <= landed.casts);
+        assert.ok(own.value_at_decision >= own.casts * CARD_STATS[spellId].cost);
+        seen.casts += own.casts;
+        seen.landed += landed.casts;
+        seen.exact += landed.forecast_exact;
+      }
+      // At m = inf the opponent plays no spell at all.
+      const silent = match(stackPunisherId(base), { ...options, punishMargin: Infinity });
+      assert.equal(silent.replay.events.filter((event) => event.type === "card_played" && event.actor === opponentActor &&
+        ["arrows", "fireball"].includes(event.card_id)).length, 0);
+    }
+  }
+  assert.ok(seen.casts > 0 && seen.exact > 0, "c3 stacks, so m = 0 punishes in these games");
+  const summary = summarizeStackPunisher(games.filter((game) => game.stats.punisher.base === "edger"));
+  assert.equal(summary.variant, "impact-sole");
+  assert.equal(summary.spells.arrows.forecast_exact_landed_casts + summary.spells.fireball.forecast_exact_landed_casts > 0, true);
+  const december8 = match("punish:edger", { seed: 1836353410, candidateActor: "blue", punishMargin: 0 });
+  assert.equal("variant" in december8.stats.punisher, false);
+  assert.equal("punish_variant" in december8, false);
+  assert.throws(() => summarizeStackPunisher([games[0], december8]), /one base, margin and variant/);
 });
 
 test("the shipped bot runtime and client never import the stack punisher", () => {
@@ -335,6 +544,19 @@ test("evaluate plays a punisher at its margin and refuses a margin without one",
     const missing = evaluate(["--opponent", "punish:edger", "--out", path.join(directory, "y.json")]);
     assert.notEqual(missing.status, 0);
     assert.match(missing.stderr, /needs --punish-margin/);
+    const soleOut = path.join(directory, "sole.json");
+    const sole = evaluate(["--opponent", "punish:edger", "--punish-margin", "2", "--punish-variant", "impact-sole", "--out", soleOut]);
+    assert.equal(sole.status, 0, sole.stderr);
+    const soleReport = JSON.parse(fs.readFileSync(soleOut, "utf8"));
+    assert.equal(soleReport.punish_variant, "impact-sole");
+    assert.equal(soleReport.summary.punisher.variant, "impact-sole");
+    for (const game of soleReport.results) {
+      assert.equal(game.punish_variant, "impact-sole");
+    }
+    assert.equal("punish_variant" in report, false, "the December 8 punisher records no variant");
+    const strayVariant = evaluate(["--opponent", "edger", "--punish-variant", "impact-sole", "--out", path.join(directory, "z.json")]);
+    assert.notEqual(strayVariant.status, 0);
+    assert.match(strayVariant.stderr, /--punish-variant needs --opponent punish/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -359,6 +581,7 @@ test("train-arm refuses a stack-punish arm without a valid margin before doing a
       [["--opponent-mix", "snapshot-league", "--punish-margin", "1"], /--punish-margin goes with --opponent-mix stack-punish/],
       [["--opponent-mix", "stack-punish", "--punish-margin", "-1"], /--punish-margin must be a non-negative number or inf/],
       [["--opponent-mix", "stack-punish", "--punish-margin", "1", "--snapshot-every", "1"], /--snapshot-every needs --opponent-mix snapshot-league/],
+      [["--opponent-mix", "stack-punish", "--punish-margin", "1", "--punish-variant", "impact-sole"], /train-arm does not take --punish-variant/],
     ];
     for (const [extra, pattern] of cases) {
       const result = trainArm(extra);

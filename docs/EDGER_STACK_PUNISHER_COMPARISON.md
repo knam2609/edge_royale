@@ -436,6 +436,104 @@ still unused. The wrapper equivalence on `FR`'s r6 parent, the reproduction
 of c3, the seed ledger, the analysis dry run and the freeze were not run,
 because the check comes first and stopped the comparison.
 
+## Owner decision on December 9, 2026
+
+1. Commit the wrapper, its tests and the stopped-check write-up locally on
+   `edger-v2-accumulated` (done: `5601ad3`). The run outputs stay in `PU`.
+2. Approve one redesigned opponent check, and keep training gated. The
+   unwrapped replays matched `PB` exactly, so the baseline is trustworthy. The
+   first wrapper's own casts earned about 0.9 elixir a game, but troops moved
+   before impact and the base bots kept spending spells on weaker targets.
+   That justifies aiming at impact time and giving the wrapper sole control of
+   the spells. The first wrapper never made stacking more costly, so c3's
+   steady score says little about a wrapper that does.
+3. Use the same 200 development pairs and the existing pass rule: both
+   opponents must clear both bars at the same margin, the smallest passing
+   margin from 1 and 2.
+4. Report spell frequency and tower damage beside the gate metrics, because
+   suppressing the base bots' spells can improve the troop trade while
+   weakening tower pressure.
+5. If the redesign passes, run the outstanding pre-training checks before
+   using any of the 24 pairs. If it fails, close the stack-punisher approach
+   and design the value-based card-use comparison next; the near-absence of
+   Giant, Arrows and Fireball from c3's play is its concrete target.
+
+## Redesigned opponent check (fixed December 9, 2026, before any of its games)
+
+### The redesigned punisher
+
+`evaluate --opponent punish:<base> --punish-margin m --punish-variant
+impact-sole`. The decision ticks, the margin rule, the troop-only value and
+the tie-breaks (the larger gain, Arrows on a tie, the first tile in arena
+order) are the December 8 punisher's. Two things change:
+
+- **Aim at impact.** Each tile's value is computed on the other side's
+  troops, with their positions and HP at the moment that cast would land:
+  Arrows 16 ticks after the cast tick, Fireball 6 ticks plus its travel from
+  the caster's nearest living tower (10 tiles a second, rounded to ticks), as
+  the engine schedules them. The troops come from a copy of the engine
+  stepped forward with no further action, so the forecast is exact unless
+  someone plays before impact (mostly c3), a troop deploys on the impact tick
+  itself, or another spell lands on the same tick. The match stops if a
+  cast's impact tick differs from the engine's schedule, or if the live
+  troops ever differ from the forecast while nobody has played.
+- **Sole spell caster.** The base bot chooses from its legal plays with
+  Arrows and Fireball removed, so every spell the opponent casts is a
+  punisher cast. When the punisher does not cast, the spells stay in the
+  base's hand. At m = ∞ the opponent casts no spells, so "m = ∞ plays the
+  base bot's games" holds only for the December 8 punisher, which stays the
+  default and unchanged.
+
+`train-arm` refuses `--punish-variant`: this variant is an evaluation
+opponent until its check passes.
+
+### Games
+
+Live c3 (`26a56150…`), deterministic, learned cadence, on `PB`'s seed plan,
+development set, 200 pairs (400 games), as on December 9:
+
+- **Validity replays first.** The unwrapped retired v1 and heuristic must
+  equal `PB`'s games exactly, and the December 8 punisher at m = 1 against
+  both bases must equal `PU`'s games exactly (action-stream and final-state
+  hashes and points). This shows the new code leaves the base bots and the
+  first punisher unchanged. Otherwise stop and report.
+- **Check:** `punish:edger` and `punish:edger_heuristic`, variant
+  `impact-sole`, at m = 1 and m = 2 (four evaluations).
+- Every evaluation must pass its repeat and legality checks, with 0 illegal
+  attempts by either side.
+
+### Bar and rule (unchanged)
+
+Per wrapped opponent, against its own base in `PB`: Arrows troop value per
+landed cast at least 1.0 above the base's (retired v1: 4.08; heuristic: 3.90),
+and net troop trade per game at least 2.0 above the base's (retired v1:
++1.49; heuristic: −2.03). Under sole control both are the punisher's own
+casts. An opponent with no landed Arrows fails. Take m* = 1 if both opponents
+pass at m = 1, otherwise m* = 2 if both pass at m = 2. If neither margin
+passes, stop: (b) closes and the value-based card-use comparison is designed
+next (decision 5).
+
+### Reported (chooses nothing)
+
+- **Spell frequency:** casts per game by spell, against the base's in `PB`.
+- **Tower damage:** the spells' tower damage per game, and the opponent's
+  total tower damage and crowns per game against c3 (from the final tower HP),
+  against the base's in `PB`.
+- **Forecast:** value per cast as forecast and at impact; the share of landed
+  casts whose impact value equals the forecast.
+- c3's score and stacking share; the opponent's deployments per game and the
+  share of time its hand holds each spell; the number of games the two wrapped
+  opponents play identically (the retired v1 scores actions with the
+  heuristic's prior, so without spells they often play the same game).
+
+### After the check
+
+- **Pass:** the outstanding pre-training checks run before any of the 24
+  pairs. Arm B would then play this variant, which needs `train-arm` support,
+  and the design's m = ∞ wrapper-equivalence check cannot hold for it (at
+  m = ∞ it removes the base's spells), so a replacement check is needed.
+- **Fail:** (b) closes (decision 5).
+
 ## Validation
 
 - December 9, 2026: `PYTHON=/usr/local/bin/python3 npm test`: 318/318 pass,

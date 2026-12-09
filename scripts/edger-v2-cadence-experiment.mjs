@@ -34,9 +34,11 @@ import {
 import { assertRewardVersion } from "./edger-reward-core.mjs";
 import { EDGER_RETIRED_V1_MODEL } from "./edger-harness-opponents.mjs";
 import {
+  DEFAULT_STACK_PUNISHER_VARIANT,
   STACK_PUNISHER_SPELLS,
   STACK_PUNISH_MIX,
   parsePunishMargin,
+  parsePunishVariant,
   punishMarginRecord,
   stackPunisherBase,
   stackPunisherId,
@@ -1030,22 +1032,24 @@ export function summarizeCondition(results, { bootstrapSeed = 20260926 } = {}) {
 }
 
 // The stack punisher's own casts, pooled (eleventh comparison). Every result
-// must come from a punisher with the same base and margin.
+// must come from a punisher with the same base, margin and variant.
 export function summarizeStackPunisher(results) {
   const records = results.map((result) => result.stats.punisher);
   if (records.some((record) => !record)) {
     throw new Error("a stack punisher summary needs every game against a punisher");
   }
-  const keys = new Set(records.map((record) => JSON.stringify([record.base, record.punish_margin])));
+  const keys = new Set(records.map((record) => JSON.stringify([record.base, record.punish_margin, record.variant ?? null])));
   if (keys.size !== 1) {
-    throw new Error("a stack punisher summary pools one base and margin");
+    throw new Error("a stack punisher summary pools one base, margin and variant");
   }
   const games = records.length;
   const total = (pick) => records.reduce((sum, record) => sum + pick(record), 0);
   const ratio = (numerator, denominator) => (denominator === 0 ? null : numerator / denominator);
+  const variant = records[0].variant ?? null;
   return {
     base: records[0].base,
     punish_margin: records[0].punish_margin,
+    ...(variant === null ? {} : { variant }),
     games,
     decisions_per_game: total((record) => record.decisions) / games,
     illegal_attempts: total((record) => record.illegal_attempts),
@@ -1061,6 +1065,9 @@ export function summarizeStackPunisher(results) {
         troops_killed_per_landed_cast: ratio(total((record) => record.impacts[spellId].troops_killed), landed),
         troop_value_per_landed_cast: ratio(total((record) => record.impacts[spellId].troop_value), landed),
         tower_damage_per_landed_cast: ratio(total((record) => record.impacts[spellId].tower_damage), landed),
+        ...(variant === null
+          ? {}
+          : { forecast_exact_landed_casts: total((record) => record.impacts[spellId].forecast_exact) }),
       }];
     })),
   };
@@ -1148,6 +1155,23 @@ export function evaluationPunishMargin({ opponent, opponentModelPath = null, mar
   return punishMarginRecord(parsePunishMargin(margin));
 }
 
+// The variant of an evaluation against a punish:<base> opponent: null for the
+// December 8 punisher (the default, recorded by omission) or for any other
+// opponent, else the variant; a variant without a punisher is refused.
+export function evaluationPunishVariant({ punishMargin, variant }) {
+  if (variant === undefined) {
+    return null;
+  }
+  if (punishMargin === null) {
+    throw new Error("--punish-variant needs --opponent punish:<base>");
+  }
+  if (variant === true) {
+    throw new Error("--punish-variant needs a value");
+  }
+  const parsed = parsePunishVariant(variant);
+  return parsed === DEFAULT_STACK_PUNISHER_VARIANT ? null : parsed;
+}
+
 async function commandEvaluate(args) {
   const seedsFile = required(args, "seeds");
   const plan = JSON.parse(fs.readFileSync(seedsFile, "utf8"));
@@ -1170,6 +1194,7 @@ async function commandEvaluate(args) {
     : required(args, "opponent");
   // Eleventh comparison: a punish:<base> opponent and its margin.
   const punishMargin = evaluationPunishMargin({ opponent, opponentModelPath, margin: args["punish-margin"] });
+  const punishVariant = evaluationPunishVariant({ punishMargin, variant: args["punish-variant"] });
   const specs = pairedSpecs({
     seeds,
     kind: "evaluate",
@@ -1178,7 +1203,9 @@ async function commandEvaluate(args) {
     opponentFor: () => opponent,
     extra: () => (opponentModelPath
       ? { opponent_model_path: opponentModelPath, opponent_model_sha256: opponentModelSha256 }
-      : punishMargin === null ? {} : { punish_margin: punishMargin }),
+      : punishMargin === null
+        ? {}
+        : { punish_margin: punishMargin, ...(punishVariant === null ? {} : { punish_variant: punishVariant }) }),
   });
   const started = Date.now();
   const results = await runCadenceSpecs(specs, {
@@ -1204,6 +1231,7 @@ async function commandEvaluate(args) {
     opponent,
     ...(opponentModelPath ? { opponent_model: opponentModelPath, opponent_model_sha256: opponentModelSha256 } : {}),
     ...(punishMargin === null ? {} : { punish_margin: punishMargin }),
+    ...(punishVariant === null ? {} : { punish_variant: punishVariant }),
     seeds_file_sha256: sha256File(seedsFile),
     seed_selection: {
       set: seedSet,
@@ -1867,6 +1895,11 @@ async function commandTrainArm(args) {
   }
   const snapshotLeague = opponentMix === "snapshot-league";
   // Eleventh comparison: the stack punisher's margin, fixed per arm.
+  if (args["punish-variant"] !== undefined) {
+    // The redesign (December 9) is an evaluation opponent until its opponent
+    // check passes; a stack-punish arm plays the December 8 punisher.
+    throw new Error("train-arm does not take --punish-variant: only evaluate plays the impact-sole punisher");
+  }
   if ((opponentMix === STACK_PUNISH_MIX) !== (args["punish-margin"] !== undefined)) {
     throw new Error(`--punish-margin goes with --opponent-mix ${STACK_PUNISH_MIX}, and only with it`);
   }
