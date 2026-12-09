@@ -1033,22 +1033,31 @@ export function summarizeCondition(results, { bootstrapSeed = 20260926 } = {}) {
 }
 
 // The stack punisher's own casts, pooled (eleventh comparison). Every result
-// must come from a punisher with the same base, margin and variant.
+// must come from a punisher with the same margin and variant. One base gives
+// `base`; a training collection, which mixes the plan's opponents, gives the
+// pooled totals with `bases` and the same summary for each base in `by_base`.
 export function summarizeStackPunisher(results) {
   const records = results.map((result) => result.stats.punisher);
   if (records.some((record) => !record)) {
     throw new Error("a stack punisher summary needs every game against a punisher");
   }
-  const keys = new Set(records.map((record) => JSON.stringify([record.base, record.punish_margin, record.variant ?? null])));
+  const keys = new Set(records.map((record) => JSON.stringify([record.punish_margin, record.variant ?? null])));
   if (keys.size !== 1) {
-    throw new Error("a stack punisher summary pools one base, margin and variant");
+    throw new Error("a stack punisher summary pools one margin and variant");
   }
+  const bases = [...new Set(records.map((record) => record.base))].sort();
   const games = records.length;
   const total = (pick) => records.reduce((sum, record) => sum + pick(record), 0);
   const ratio = (numerator, denominator) => (denominator === 0 ? null : numerator / denominator);
   const variant = records[0].variant ?? null;
   return {
-    base: records[0].base,
+    ...(bases.length === 1
+      ? { base: bases[0] }
+      : {
+          bases,
+          by_base: Object.fromEntries(bases.map((base) =>
+            [base, summarizeStackPunisher(results.filter((result) => result.stats.punisher.base === base))])),
+        }),
     punish_margin: records[0].punish_margin,
     ...(variant === null ? {} : { variant }),
     games,

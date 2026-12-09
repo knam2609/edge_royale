@@ -288,7 +288,21 @@ test("the punisher's casts are legal, accepted, attributed at impact and repeata
   assert.equal(summary.base, "edger");
   assert.equal(summary.punish_margin, 0);
   assert.equal(summary.games, 2);
-  assert.throws(() => summarizeStackPunisher(games), /one base, margin and variant/);
+  // A training collection mixes the plan's opponents: the summary pools them
+  // and keeps each base apart.
+  const mixed = summarizeStackPunisher(games);
+  assert.equal("base" in mixed, false);
+  assert.deepEqual(mixed.bases, ["edger", "edger_heuristic"]);
+  assert.deepEqual(mixed.by_base.edger, summary);
+  assert.equal(mixed.games, games.length);
+  for (const spellId of ["arrows", "fireball"]) {
+    for (const key of ["casts", "landed_casts"]) {
+      assert.equal(mixed.spells[spellId][key],
+        mixed.by_base.edger.spells[spellId][key] + mixed.by_base.edger_heuristic.spells[spellId][key]);
+    }
+  }
+  const otherMargin = match("punish:edger", { seed: 1836353410, candidateActor: "blue", punishMargin: 1 });
+  assert.throws(() => summarizeStackPunisher([games[0], otherMargin]), /one margin and variant/);
 });
 
 // A live production engine on which blue (the punished side) has deployed
@@ -487,7 +501,7 @@ test("under impact-sole the punisher is the only spell caster, its forecasts are
   const december8 = match("punish:edger", { seed: 1836353410, candidateActor: "blue", punishMargin: 0 });
   assert.equal("variant" in december8.stats.punisher, false);
   assert.equal("punish_variant" in december8, false);
-  assert.throws(() => summarizeStackPunisher([games[0], december8]), /one base, margin and variant/);
+  assert.throws(() => summarizeStackPunisher([games[0], december8]), /one margin and variant/);
 });
 
 test("the shipped bot runtime and client never import the stack punisher", () => {
@@ -628,9 +642,9 @@ test("a stack-punish arm records its margin and variant, refuses another on resu
       schema_version: "edger_v2_cadence_seed_plan_v1", training: [9101, 9102],
       training_opponents: ["edger_heuristic", "edger"],
     }));
-    const trainArm = (work, iterations, extra) => spawnSync(process.execPath, [
+    const trainArm = (work, iterations, extra, pairs = 1) => spawnSync(process.execPath, [
       path.join(ROOT, "scripts", "edger-v2-cadence-experiment.mjs"), "train-arm", "--arm", path.basename(work),
-      "--cadence", "learned", "--seeds", planPath, "--iterations", String(iterations), "--pairs-per-iteration", "1",
+      "--cadence", "learned", "--seeds", planPath, "--iterations", String(iterations), "--pairs-per-iteration", String(pairs),
       "--workers", "2", "--torch-seed", "20260926", "--parent-checkpoint", initial, "--parent-model", initialModel,
       "--work-dir", work, "--prune-episodes", ...extra,
     ], { cwd: ROOT, encoding: "utf8" });
@@ -734,6 +748,20 @@ test("a stack-punish arm records its margin and variant, refuses another on resu
       "print(json.dumps([c.get('opponent_mix'), c.get('punish_margin'), c.get('punish_variant')]))",
     ].join("\n")]);
     assert.deepEqual(JSON.parse(soleRecorded), ["stack-punish", 0, "impact-sole"]);
+
+    // One collection that mixes the plan's opponents, as every real iteration
+    // does (the December 9 preflight found train-arm refused to summarize it).
+    const mixed = path.join(directory, "B-mixed");
+    const mixedRun = trainArm(mixed, 1, soleExtra, 2);
+    assert.equal(mixedRun.status, 0, mixedRun.stderr);
+    assert.equal(read(path.join(mixed, "arm-status.json")).stop_reason, "completed");
+    const mixedSummary = read(path.join(mixed, "iter0", "collection.json")).sampled_play_summary;
+    assert.deepEqual(mixedSummary.punisher.bases, ["edger", "edger_heuristic"]);
+    assert.deepEqual(Object.keys(mixedSummary.punisher.by_base), ["edger", "edger_heuristic"]);
+    for (const spellId of ["arrows", "fireball"]) {
+      assert.equal(mixedSummary.playstyle_diagnostics.sides.opponent.casts[spellId].casts,
+        mixedSummary.punisher.spells[spellId].landed_casts, spellId);
+    }
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
