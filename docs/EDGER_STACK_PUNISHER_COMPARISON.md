@@ -1,12 +1,15 @@
-# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026), redesigned opponent check passed (December 9, 2026)
+# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026), redesigned opponent check passed and pre-training checks done (December 9, 2026)
 
 **Status: the redesigned opponent check passed at m* = 1 on December 9, 2026
-([result](#redesigned-opponent-check-result-december-9-2026)).** The first
-punisher's check stopped the comparison earlier that day
+([result](#redesigned-opponent-check-result-december-9-2026)), and the
+pre-training checks passed the same day
+([checks](#pre-training-checks-december-9-2026)). The freeze and the 24 pairs
+wait for the owner's go-ahead**, because training stays gated and the
+redesign changed parts of the approved design (listed in the checks). The
+first punisher's check stopped the comparison earlier that day
 ([result](#opponent-check-result-december-9-2026)); the owner then approved one
-redesigned check ([decision](#owner-decision-on-december-9-2026)). The
-pre-training checks come next. Nothing has been trained, and nothing in the
-population (BC seeds 20260760–20260783, plans r42–r65) has been used. This is approach (b) of
+redesigned check ([decision](#owner-decision-on-december-9-2026)). Nothing in
+the population (BC seeds 20260760–20260783, plans r42–r65) has been trained. This is approach (b) of
 `progress.md` Next Task 2 (improve c3 from the owner's November 28
 play-test), which the owner chose on December 8 after closing the
 [card-entropy comparison](EDGER_CARD_ENTROPY_COMPARISON.md#owner-decision-december-8-2026)
@@ -612,8 +615,117 @@ this variant):
   ledger, the comparison's analysis with its dry run on synthetic results,
   and one `FROZEN.txt`.
 
+## Pre-training checks (December 9, 2026)
+
+**Passed; only the freeze is left.** Run `PS` =
+`~/edge_royale-runs/20261209-stack-punisher-comparison.noindex/` (`plan.md`
+restates the rules with this run's settings; `README.md`; source `ddb223a`).
+Everything ran outside the population, and nothing in it has been trained.
+
+- **`train-arm` plays the variant** (`abda3f2`): `--opponent-mix
+  stack-punish --punish-margin m --punish-variant impact-sole`, recorded
+  beside the margin, fixed across a resume and refused without the mix. The
+  candidate recipe refuses the mix, so it refuses the variant too.
+- **A defect, found and fixed** (`ddb223a`). The first attempt, from
+  `abda3f2`, stopped at its first wrapped arm. A collection's summary refused
+  to pool the punisher's casts over the plan's two opponent bases, and every
+  real iteration mixes them; the tests had run one pair per iteration. The
+  December 8 punisher's training path had the same defect. The summary now
+  pools bases (`bases`, `by_base`; an evaluation's single base is reported as
+  before), and the integration test adds a two-base iteration. The first
+  attempt is kept as it ran (`PS/attempt-1-abda3f2/`), and every check below
+  was rerun from `ddb223a`.
+- **Replacement for the wrapper-equivalence check** (`preflight/wrapper/`;
+  `FR`'s r6 BC parent through `initialize-full-grid` and plan r6, outside the
+  population; one 32-pair iteration per arm):
+  - the December 8 punisher at m = ∞ played arm A's 64 games exactly, with
+    the same episode bodies and the same update, so the stack-punish training
+    path changes nothing by itself;
+  - arm B as the comparison runs it (impact-sole, m = 1) recorded the mix,
+    margin and variant in the arm status, collection, every episode and
+    header, and the learner metrics. It played every pair's plan opponent
+    wrapped on arm A's seeds and sides (60 of 64 games differ from A's), with
+    the base as critic stratum and 0 illegal casts. Its 40 Arrows and 3
+    Fireballs were the opponents' only spells, and each landed its forecast
+    value;
+  - a second run reproduced it exactly (64/64 games, bodies and update).
+- **The runner checks every pair the same way** (in place of the design's
+  iteration-0 identity, since arm B's games differ by design): both arms
+  start from the same actor (`initial.json` and `initial.pt` checksums) and
+  play the same iteration-0 seeds and sides, with B playing each of A's
+  opponents wrapped. In every iteration, A plays the plan's opponents and B
+  each of them wrapped at m* with the variant and 0 illegal casts. A failure
+  is an instrument failure.
+- **Cost.** Arm B's collection took 0.58 of arm A's rollout time: without
+  spells to score, the base bots consider fewer plays, and the forecast adds
+  little. Game length and training rows were about the same (3,178 against
+  3,243 ticks a game, 2,175 against 2,220 rows), so B's updates see about as
+  much data as A's.
+- **Reproduction of c3** (`repro/`, from `ddb223a`): exact, 1,536/1,536
+  games and 24/24 iterations' weights, ending on c3.
+- **Seed ledger** (a fresh run of `CE`'s, `ledger.log`): passed. The
+  regenerated r42–r65 equal `CE`'s byte for byte; their 18,432 training
+  seeds appear nowhere among 297,036 recorded seeds; no BC parent or `bc_seed`
+  uses 20260760–20260783 (two corpus match records hold 20260765 and
+  20260773 as match seeds, as in `CE`).
+- **Analysis and dry run** (`analyze.py`, `dryrun/`): 25 synthetic cases
+  drive every label and decision path of this design (decision order:
+  blocked, no reduction, beyond margin, cost unresolved, carry), including a
+  child trained at another margin or against the December 8 punisher, which
+  is an instrument failure. Passed.
+- **Runner smoke** (`smoke/`, not evidence; `CE`'s runner was never run,
+  and this one adds new checks and the punisher evaluation): `run.py` end to
+  end on two parents outside the population (`FR`'s r6 parent and a fresh BC
+  parent of seed 20260797), 2 iterations × 2 pairs, 2 evaluation pairs. Both
+  pairs passed the same-start and plan checks; arm B of the first was killed
+  in its second iteration and resumed; every child recorded its arm's
+  opponent settings, passed parity, and completed its four evaluations
+  (including impact-sole `punish:edger_heuristic` at m = 1) with 0 illegal
+  attempts; and the analysis ran. Passed.
+- `config.json` (`make-config.py`) takes m* = 1 from `PR/check/check.json`,
+  checked against `PR/SHA256SUMS`.
+
+**For the owner before the freeze.** These follow from the redesign and
+differ from the December 8 design, so they are listed rather than taken as
+approved:
+
+1. **Arm B's opponents are the redesigned punisher at m* = 1**, which is
+   clearly stronger than the training opponents: c3 scored 0.10–0.12 lower
+   against it. Arm B therefore trains against both a stacking punisher and
+   stronger opponents, and the comparison cannot separate the two. The
+   stacking endpoint v measures the result either way.
+2. **Less varied opponents:** the two wrapped opponents played the same game
+   against c3 in 176 of 400 pairs, so arm B effectively meets fewer distinct
+   opponents than arm A.
+3. **Checks replaced:** the m = ∞ equivalence by the wrapper check above, and
+   the runner's iteration-0 identity by the same-start check.
+4. **Descriptive addition:** each child is also evaluated against
+   `punish:edger_heuristic` at m* (chooses nothing; the design's descriptive
+   evaluation, with the variant).
+5. **Estimated time: about 7 hours local, as designed** ([Cost](#cost)).
+   The design allowed arm B up to 20% more than arm A; the measured
+   collection cost is lower. The c3 reproduction (24 iterations) took
+   4.5 minutes on this host.
+
+On the owner's go-ahead: one `FROZEN.txt` (plan, runner, analysis, config,
+`make-config.py`, ledger, parity script, dry run, source and inputs), then
+`run.py`.
+
 ## Validation
 
+- December 9, 2026 (pre-training checks, run `PS` =
+  `~/edge_royale-runs/20261209-stack-punisher-comparison.noindex/`, source
+  `ddb223a`, Node v26.13.1): `PYTHON=/usr/local/bin/python3 npm test`:
+  323/323, including the two-base `train-arm` iteration in
+  `tests/edger-stack-punisher.test.js` (committed as `ddb223a`). Then
+  `repro/run.sh` and `/usr/local/bin/python3 -I check.py` in `repro/`
+  (passed); `preflight/wrapper/run.sh` and `/usr/local/bin/python3 -I
+  check.py` in `preflight/wrapper/` (passed); `node ledger.mjs` (passed);
+  `/usr/local/bin/python3 -I dryrun/dryrun.py` (25 cases, passed);
+  `/usr/local/bin/python3 -I make-config.py`; and the smoke,
+  `EDGER_FROZEN_NODE="$HOME/.local/bin/node" caffeinate -is
+  /usr/local/bin/python3 -I -u run.py smoke` (passed). `PS/SHA256SUMS`
+  covers the run's files.
 - December 9, 2026 (redesign): `PYTHON=/usr/local/bin/python3 npm test`:
   323/323 pass, including the impact-sole tests in
   `tests/edger-stack-punisher.test.js`.
