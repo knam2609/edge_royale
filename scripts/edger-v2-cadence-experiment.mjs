@@ -33,6 +33,14 @@ import {
 } from "./edger-v2-cadence-core.mjs";
 import { assertRewardVersion } from "./edger-reward-core.mjs";
 import { EDGER_RETIRED_V1_MODEL } from "./edger-harness-opponents.mjs";
+import {
+  STACK_PUNISHER_SPELLS,
+  STACK_PUNISH_MIX,
+  parsePunishMargin,
+  punishMarginRecord,
+  stackPunisherBase,
+  stackPunisherId,
+} from "./edger-stack-punisher.mjs";
 import { edgerV2EvaluationScheduleSeeds, edgerV2ReferenceMatchSeeds } from "./edger-v2-evaluation-core.mjs";
 import {
   EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA,
@@ -147,7 +155,9 @@ export function trainingOpponentAllocations({ pairs, seed = 20260927 }) {
 export const SNAPSHOT_LEAGUE_SCHEMA = "edger_v2_snapshot_league_v1";
 export const SNAPSHOT_LEAGUE_STRATUM = "edger";
 export const SNAPSHOT_LEAGUE_MAX_SNAPSHOTS = 7;
-export const OPPONENT_MIXES = Object.freeze(["plan", "snapshot-league"]);
+// stack-punish (eleventh comparison): every plan pair plays its opponent
+// wrapped as punish:<base> at the arm's --punish-margin.
+export const OPPONENT_MIXES = Object.freeze(["plan", "snapshot-league", STACK_PUNISH_MIX]);
 
 export function snapshotLeagueBucket(allocation) {
   if (allocation < 0.4) {
@@ -1015,6 +1025,44 @@ export function summarizeCondition(results, { bootstrapSeed = 20260926 } = {}) {
     wall_seconds_total: results.reduce((total, result) => total + result.wall_seconds, 0),
     policy_diagnostics: summarizePolicyDiagnostics(results),
     playstyle_diagnostics: summarizePlaystyleDiagnostics(results),
+    ...(results.some((result) => result.stats.punisher) ? { punisher: summarizeStackPunisher(results) } : {}),
+  };
+}
+
+// The stack punisher's own casts, pooled (eleventh comparison). Every result
+// must come from a punisher with the same base and margin.
+export function summarizeStackPunisher(results) {
+  const records = results.map((result) => result.stats.punisher);
+  if (records.some((record) => !record)) {
+    throw new Error("a stack punisher summary needs every game against a punisher");
+  }
+  const keys = new Set(records.map((record) => JSON.stringify([record.base, record.punish_margin])));
+  if (keys.size !== 1) {
+    throw new Error("a stack punisher summary pools one base and margin");
+  }
+  const games = records.length;
+  const total = (pick) => records.reduce((sum, record) => sum + pick(record), 0);
+  const ratio = (numerator, denominator) => (denominator === 0 ? null : numerator / denominator);
+  return {
+    base: records[0].base,
+    punish_margin: records[0].punish_margin,
+    games,
+    decisions_per_game: total((record) => record.decisions) / games,
+    illegal_attempts: total((record) => record.illegal_attempts),
+    spells: Object.fromEntries(STACK_PUNISHER_SPELLS.map((spellId) => {
+      const casts = total((record) => record.casts[spellId].casts);
+      const landed = total((record) => record.impacts[spellId].casts);
+      return [spellId, {
+        casts,
+        casts_per_game: casts / games,
+        value_at_decision_per_cast: ratio(total((record) => record.casts[spellId].value_at_decision), casts),
+        landed_casts: landed,
+        troops_hit_per_landed_cast: ratio(total((record) => record.impacts[spellId].troops_hit), landed),
+        troops_killed_per_landed_cast: ratio(total((record) => record.impacts[spellId].troops_killed), landed),
+        troop_value_per_landed_cast: ratio(total((record) => record.impacts[spellId].troop_value), landed),
+        tower_damage_per_landed_cast: ratio(total((record) => record.impacts[spellId].tower_damage), landed),
+      }];
+    })),
   };
 }
 
@@ -1084,6 +1132,22 @@ async function commandSelectionSeeds(args) {
   console.log(JSON.stringify({ out: path.resolve(out), sha256: sha256File(out), selection: plan.selection.length }));
 }
 
+// The recorded margin of an evaluation against a punish:<base> opponent, or
+// null for any other opponent; a margin without a punisher is refused.
+export function evaluationPunishMargin({ opponent, opponentModelPath = null, margin }) {
+  const base = opponentModelPath ? null : stackPunisherBase(opponent);
+  if (base === null) {
+    if (margin !== undefined) {
+      throw new Error("--punish-margin needs --opponent punish:<base>");
+    }
+    return null;
+  }
+  if (margin === undefined || margin === true) {
+    throw new Error(`--opponent ${opponent} needs --punish-margin`);
+  }
+  return punishMarginRecord(parsePunishMargin(margin));
+}
+
 async function commandEvaluate(args) {
   const seedsFile = required(args, "seeds");
   const plan = JSON.parse(fs.readFileSync(seedsFile, "utf8"));
@@ -1104,6 +1168,8 @@ async function commandEvaluate(args) {
   const opponent = opponentModelPath
     ? String(args.opponent ?? `model:${opponentModelSha256.slice(0, 16)}`)
     : required(args, "opponent");
+  // Eleventh comparison: a punish:<base> opponent and its margin.
+  const punishMargin = evaluationPunishMargin({ opponent, opponentModelPath, margin: args["punish-margin"] });
   const specs = pairedSpecs({
     seeds,
     kind: "evaluate",
@@ -1112,7 +1178,7 @@ async function commandEvaluate(args) {
     opponentFor: () => opponent,
     extra: () => (opponentModelPath
       ? { opponent_model_path: opponentModelPath, opponent_model_sha256: opponentModelSha256 }
-      : {}),
+      : punishMargin === null ? {} : { punish_margin: punishMargin }),
   });
   const started = Date.now();
   const results = await runCadenceSpecs(specs, {
@@ -1125,7 +1191,8 @@ async function commandEvaluate(args) {
     repeat.action_stream_hash !== results[repeat.spec_id].action_stream_hash ||
     repeat.final_state_hash !== results[repeat.spec_id].final_state_hash);
   if (repeatFailures.length > 0 || results.some((result) =>
-    result.stats.illegal_attempts > 0 || (result.stats.opponent_illegal_attempts ?? 0) > 0)) {
+    result.stats.illegal_attempts > 0 || (result.stats.opponent_illegal_attempts ?? 0) > 0 ||
+    (result.stats.punisher?.illegal_attempts ?? 0) > 0)) {
     throw new Error("cadence evaluation failed its repeatability or legality check");
   }
   writeJson(required(args, "out"), {
@@ -1136,6 +1203,7 @@ async function commandEvaluate(args) {
     cadence,
     opponent,
     ...(opponentModelPath ? { opponent_model: opponentModelPath, opponent_model_sha256: opponentModelSha256 } : {}),
+    ...(punishMargin === null ? {} : { punish_margin: punishMargin }),
     seeds_file_sha256: sha256File(seedsFile),
     seed_selection: {
       set: seedSet,
@@ -1366,8 +1434,15 @@ export function collectionSpecs({
   pool = [],
   // Ninth comparison: per-class Fireball aim counts in a separate file.
   fireballAim = false,
+  // Eleventh comparison: the recorded margin of a stack-punish arm (a number
+  // or "inf"); each pair then plays its plan opponent as punish:<base>, and
+  // the base names the critic stratum.
+  punishMargin = null,
 }) {
   assertRewardVersion(rewardVersion);
+  if (punishMargin !== null && selections) {
+    throw new Error("a stack-punish collection has no snapshot league selections");
+  }
   const start = iteration * pairsPerIteration;
   const seeds = plan.training.slice(start, start + pairsPerIteration);
   if (seeds.length !== pairsPerIteration) {
@@ -1382,7 +1457,11 @@ export function collectionSpecs({
     kind: "collect",
     modelPath,
     cadence,
-    opponentFor: (pairIndex) => (selections ? selections[pairIndex].opponent : plan.training_opponents[start + pairIndex]),
+    opponentFor: (pairIndex) => (selections
+      ? selections[pairIndex].opponent
+      : punishMargin !== null
+        ? stackPunisherId(plan.training_opponents[start + pairIndex])
+        : plan.training_opponents[start + pairIndex]),
     extra: (pairIndex, actor) => {
       const snapshot = selections?.[pairIndex].opponent_model_sha256
         ? snapshots.get(selections[pairIndex].opponent)
@@ -1396,6 +1475,9 @@ export function collectionSpecs({
         model_sha256: modelSha256,
         reward_version: rewardVersion,
         ...(fireballAim ? { fireball_aim: true } : {}),
+        ...(punishMargin !== null
+          ? { punish_margin: punishMargin, opponent_stratum: plan.training_opponents[start + pairIndex] }
+          : {}),
         ...(snapshot
           ? {
               opponent_model_path: path.resolve(snapshot.model),
@@ -1420,12 +1502,14 @@ async function collect({
   rewardVersion = EDGER_V2_CADENCE_REWARD_VERSION,
   snapshotLeague = null,
   fireballAimOut = null,
+  punishMargin = null,
 }) {
   const specs = collectionSpecs({
     plan, iteration, pairsPerIteration, modelPath, modelSha256: sha256File(modelPath), cadence, outDir, rewardVersion,
     selections: snapshotLeague?.selections ?? null,
     pool: snapshotLeague?.pool ?? [],
     fireballAim: fireballAimOut !== null,
+    punishMargin,
   });
   const started = Date.now();
   const results = await runCadenceSpecs(specs, { workers, onResult: progress(`collect it${iteration} ${cadence}`) });
@@ -1472,6 +1556,15 @@ async function collect({
             opponent_illegal_attempts: result.stats.opponent_illegal_attempts,
           }
         : {}),
+      ...(result.stats.punisher
+        ? {
+            opponent_stratum: result.stats.punisher.base,
+            punish_margin: result.punish_margin,
+            punisher_casts: Object.fromEntries(STACK_PUNISHER_SPELLS.map((spellId) =>
+              [spellId, result.stats.punisher.casts[spellId].casts])),
+            punisher_illegal_attempts: result.stats.punisher.illegal_attempts,
+          }
+        : {}),
     })),
     ...(snapshotLeague
       ? {
@@ -1484,6 +1577,7 @@ async function collect({
           },
         }
       : {}),
+    ...(punishMargin !== null ? { opponent_mix: STACK_PUNISH_MIX, punish_margin: punishMargin } : {}),
   };
   writeJson(out, collection);
   if (fireballAimOut !== null) {
@@ -1768,10 +1862,22 @@ async function commandTrainArm(args) {
   if (!OPPONENT_MIXES.includes(opponentMix)) {
     throw new Error(`--opponent-mix must be one of ${OPPONENT_MIXES.join(", ")}`);
   }
-  if (opponentMix === "plan" && args["snapshot-every"] !== undefined) {
+  if (opponentMix !== "snapshot-league" && args["snapshot-every"] !== undefined) {
     throw new Error("--snapshot-every needs --opponent-mix snapshot-league");
   }
   const snapshotLeague = opponentMix === "snapshot-league";
+  // Eleventh comparison: the stack punisher's margin, fixed per arm.
+  if ((opponentMix === STACK_PUNISH_MIX) !== (args["punish-margin"] !== undefined)) {
+    throw new Error(`--punish-margin goes with --opponent-mix ${STACK_PUNISH_MIX}, and only with it`);
+  }
+  const punishMargin = opponentMix === STACK_PUNISH_MIX
+    ? punishMarginRecord(parsePunishMargin(args["punish-margin"]))
+    : null;
+  if (punishMargin !== null) {
+    for (const opponent of plan.training_opponents ?? []) {
+      stackPunisherId(opponent);
+    }
+  }
   const snapshotEvery = snapshotLeague ? Number(args["snapshot-every"] ?? 4) : null;
   const captures = snapshotLeague ? snapshotCaptureIterations({ iterations, every: snapshotEvery }) : [];
   const logPath = path.join(workDir, "train-arm.log");
@@ -1814,6 +1920,7 @@ async function commandTrainArm(args) {
           },
         }
       : {}),
+    ...(punishMargin !== null ? { opponent_mix: opponentMix, punish_margin: punishMargin } : {}),
     started_at: new Date().toISOString(),
     iterations: [],
     stop_reason: null,
@@ -1834,6 +1941,7 @@ async function commandTrainArm(args) {
       throw new Error(`cannot resume: iteration ${firstIteration - 1} is not complete and verified`);
     }
     if ((previous.opponent_mix ?? "plan") !== opponentMix ||
+        (previous.punish_margin ?? null) !== punishMargin ||
         JSON.stringify(previous.snapshot_league ?? null) !== JSON.stringify(status.snapshot_league ?? null)) {
       throw new Error("cannot resume: the opponent mix or snapshot settings differ from the interrupted run");
     }
@@ -1889,6 +1997,7 @@ async function commandTrainArm(args) {
       rewardVersion,
       snapshotLeague: refresh,
       fireballAimOut: fireballAimDiagnostics ? path.join(iterationDir, "fireball-aim.json") : null,
+      punishMargin,
     });
     const record = {
       iteration,
@@ -1913,6 +2022,16 @@ async function commandTrainArm(args) {
       record.snapshot_league = snapshotLeagueRecord(refresh);
       if (problems.length > 0) {
         status.stop_reason = `instrument: snapshot league check failed in iteration ${iteration}: ${problems[0]}`;
+        status.iterations.push(record);
+        break;
+      }
+    }
+    if (punishMargin !== null) {
+      record.punisher_casts = Object.fromEntries(STACK_PUNISHER_SPELLS.map((spellId) =>
+        [spellId, collection.episodes.reduce((sum, episode) => sum + episode.punisher_casts[spellId], 0)]));
+      const illegal = collection.episodes.reduce((sum, episode) => sum + episode.punisher_illegal_attempts, 0);
+      if (illegal > 0) {
+        status.stop_reason = `instrument: ${illegal} illegal stack punisher casts in iteration ${iteration}`;
         status.iterations.push(record);
         break;
       }

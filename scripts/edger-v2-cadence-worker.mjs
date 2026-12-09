@@ -11,6 +11,7 @@ import {
   runEdgerV2CadenceMatch,
 } from "./edger-v2-cadence-core.mjs";
 import { EDGER_RETIRED_V1_MODEL } from "./edger-harness-opponents.mjs";
+import { punishMarginFromRecord } from "./edger-stack-punisher.mjs";
 
 const models = new Map();
 
@@ -109,6 +110,8 @@ export function runCadenceSpec(spec) {
     opponentBotId: spec.opponent,
     opponentModel,
     edgerBotModel: EDGER_RETIRED_V1_MODEL,
+    // A punish:<base> opponent's margin, as JSON records it (a number or "inf").
+    punishMargin: spec.punish_margin === undefined ? null : punishMarginFromRecord(spec.punish_margin),
     mode: spec.kind === "collect" ? "sample" : "deterministic",
     recordRows: spec.kind === "collect",
     probeStride: spec.kind === "probe" ? spec.probe_stride : 0,
@@ -136,6 +139,11 @@ export function runCadenceSpec(spec) {
         // opponent actor; every other header is unchanged.
         ...(opponentModel
           ? { opponent_stratum: spec.opponent_stratum, opponent_model_sha256: spec.opponent_model_sha256 }
+          : {}),
+        // Stack-punisher games name their base bot as the critic stratum and
+        // record the margin beside the opponent label.
+        ...(spec.punish_margin !== undefined
+          ? { opponent_stratum: spec.opponent_stratum, punish_margin: spec.punish_margin }
           : {}),
         cadence: spec.cadence,
         mode: "sample",

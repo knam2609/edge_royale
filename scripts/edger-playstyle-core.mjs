@@ -165,8 +165,13 @@ function emptyWindows() {
   return Object.fromEntries(PLAYSTYLE_OPPORTUNITY_CARDS.map((cardId) => [cardId, []]));
 }
 
-export function createPlaystyleTracker(candidateActor) {
+// `onSpellImpact(event, impact)`, if given, sees every spell_impact with the
+// same per-cast counts the side's totals receive (troops_hit, troops_killed,
+// troop_value, tower_damage). The stack punisher uses it to attribute its own
+// casts; it changes no statistic.
+export function createPlaystyleTracker(candidateActor, { onSpellImpact = null } = {}) {
   return {
+    onSpellImpact,
     candidate: candidateActor,
     opponent: candidateActor === "blue" ? "red" : "blue",
     stats: emptyPlaystyleStats(),
@@ -212,10 +217,12 @@ export function arenaTileCentres(arena) {
 
 // The best single cast of `spell` on `troops` (living troop entities of one
 // team): the largest total value over every tile centre, and separately the
-// most troops one cast reaches.
+// most troops one cast reaches. `tile` is the first centre, in `centres`
+// order, with the largest value (null when no cast reaches a troop); the
+// stack punisher (scripts/edger-stack-punisher.mjs) casts there.
 export function bestSpellCast(troops, spell, centres) {
   if (troops.length === 0) {
-    return { value: 0, troops: 0 };
+    return { value: 0, troops: 0, tile: null };
   }
   const reach = spell.radius_tiles;
   const radiusSquared = reach * reach;
@@ -232,6 +239,7 @@ export function bestSpellCast(troops, spell, centres) {
   const values = troops.map((troop) => spellTroopValue(troop, troop.hp, spell));
   let bestValue = 0;
   let bestTroops = 0;
+  let bestTile = null;
   for (const centre of centres) {
     if (centre.x < minX - reach || centre.x > maxX + reach || centre.y < minY - reach || centre.y > maxY + reach) {
       continue;
@@ -246,10 +254,13 @@ export function bestSpellCast(troops, spell, centres) {
         hits += 1;
       }
     }
-    bestValue = Math.max(bestValue, value);
+    if (value > bestValue) {
+      bestValue = value;
+      bestTile = centre;
+    }
     bestTroops = Math.max(bestTroops, hits);
   }
-  return { value: bestValue, troops: bestTroops };
+  return { value: bestValue, troops: bestTroops, tile: bestTile };
 }
 
 function livingTroops(entities, team) {
@@ -352,6 +363,7 @@ function recordSpellImpact(tracker, event, entitiesById) {
   const side = event.actor === tracker.candidate ? "candidate" : "opponent";
   const spell = CARD_STATS[event.source_spell];
   const counts = tracker.stats.sides[side].casts[event.source_spell];
+  const impact = { troops_hit: 0, troops_killed: 0, troop_value: 0, tower_damage: 0 };
   counts.casts += 1;
   for (const entityId of event.impacted_entity_ids) {
     const entity = entitiesById.get(entityId);
@@ -360,15 +372,23 @@ function recordSpellImpact(tracker, event, entitiesById) {
       continue;
     }
     if (entity.entity_type === "tower") {
-      counts.tower_damage += Math.min(hp, spell.tower_damage);
+      const damage = Math.min(hp, spell.tower_damage);
+      counts.tower_damage += damage;
+      impact.tower_damage += damage;
       tracker.hpBeforeStep.set(entityId, Math.max(0, hp - spell.tower_damage));
     } else {
+      const killed = hp <= spell.troop_damage ? 1 : 0;
+      const value = spellTroopValue(entity, hp, spell);
       counts.troops_hit += 1;
-      counts.troops_killed += hp <= spell.troop_damage ? 1 : 0;
-      counts.troop_value += spellTroopValue(entity, hp, spell);
+      counts.troops_killed += killed;
+      counts.troop_value += value;
+      impact.troops_hit += 1;
+      impact.troops_killed += killed;
+      impact.troop_value += value;
       tracker.hpBeforeStep.set(entityId, Math.max(0, hp - spell.troop_damage));
     }
   }
+  tracker.onSpellImpact?.(event, impact);
 }
 
 function canonicalPlay(tracker, event) {

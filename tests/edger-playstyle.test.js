@@ -544,8 +544,9 @@ test("the best spell cast covers every tile centre with the engine's radius rule
   // Two Archers 7 tiles apart: one Arrows (radius 3.5) reaches both from the
   // midpoint tile centre, exactly on the radius; one Fireball cannot.
   const archers = [troop("a", "archers", 2, 5.5), troop("b", "archers", 9, 5.5)];
-  assert.deepEqual(bestSpellCast(archers, CARD_STATS.arrows, centres), { value: 3, troops: 2 });
-  assert.deepEqual(bestSpellCast(archers, CARD_STATS.fireball, centres), { value: 1.5, troops: 1 });
+  assert.deepEqual(bestSpellCast(archers, CARD_STATS.arrows, centres), { value: 3, troops: 2, tile: { x: 5.5, y: 5.5 } });
+  // The first tile row by row within 2.5 of the Archer at (2, 5.5).
+  assert.deepEqual(bestSpellCast(archers, CARD_STATS.fireball, centres), { value: 1.5, troops: 1, tile: { x: 0.5, y: 3.5 } });
   // A Giant is worth the share of its hp a spell removes; the most valuable
   // cast and the cast reaching most troops are separate maxima.
   const mixed = [
@@ -558,7 +559,10 @@ test("the best spell cast covers every tile centre with the engine's radius rule
   const fireball = bestSpellCast(mixed, CARD_STATS.fireball, centres);
   assert.equal(fireball.value, 4 * 688 / 721, "the lone Musketeer, not the Goblins (1.5) or the Giant");
   assert.equal(fireball.troops, 3);
-  assert.deepEqual(bestSpellCast([], CARD_STATS.arrows, centres), { value: 0, troops: 0 });
+  // The first row within 2.5 of the Musketeer at (14.5, 20.5) is y = 18.5
+  // (dy = 2, so |dx| <= 1.5), and its first such tile is x = 13.5.
+  assert.deepEqual(fireball.tile, { x: 13.5, y: 18.5 });
+  assert.deepEqual(bestSpellCast([], CARD_STATS.arrows, centres), { value: 0, troops: 0, tile: null });
 });
 
 test("the tracker applies opportunity windows, spell impact hp and canonical plays exactly", () => {

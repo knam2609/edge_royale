@@ -57,6 +57,11 @@ import {
   fireballOpportunityFromGlobals,
   intendedFireballTargets,
 } from "./edger-fireball-opportunity.mjs";
+import {
+  emptyStackPunisherStats,
+  selectStackPunisherCast,
+  stackPunisherBase,
+} from "./edger-stack-punisher.mjs";
 
 export const EDGER_V2_CADENCE_EPISODE_SCHEMA = "edger_v2_cadence_episode_v1";
 export const EDGER_V2_CADENCES = Object.freeze({
@@ -551,6 +556,14 @@ export function actionStreamHash(actions) {
 // convert-collection pass the retired v1 (scripts/edger-harness-opponents.mjs)
 // so recorded plans keep their opponent (owner decision, November 28, 2026).
 //
+// A `punish:<base>` opponent (eleventh comparison; scripts/
+// edger-stack-punisher.mjs) needs `punishMargin`: at each of the base bot's
+// decision ticks it casts Arrows or Fireball when the best cast on the
+// candidate's troops is worth at least cost + margin, otherwise the base bot
+// decides; the base's delay roll and random stream are used as before. Its
+// result adds stats.punisher (its own casts, at decision and at impact) and
+// punish_margin; every other opponent's result is unchanged.
+//
 // Fireball diagnostics (ninth comparison), all off by default and absent from
 // the result unless requested:
 // - `fireballOpportunityLog`: the candidate's first decision of each
@@ -570,6 +583,7 @@ export function runEdgerV2CadenceMatch({
   opponentBotId,
   opponentModel = null,
   edgerBotModel = undefined,
+  punishMargin = null,
   mode = "deterministic",
   recordRows = false,
   probeStride = 0,
@@ -600,6 +614,18 @@ export function runEdgerV2CadenceMatch({
   const sampler = mode === "sample" ? { rng: createRng(seed ^ 0xa5a5a5a5) } : null;
   const opponent = botController(seed ^ 0x5f3759df);
   const opponentModelStats = { decisions: 0, illegal_attempts: 0 };
+  const punisherBase = stackPunisherBase(opponentBotId);
+  if (punisherBase !== null && (opponentModel || typeof punishMargin !== "number" || !(punishMargin >= 0))) {
+    throw new Error(`${opponentBotId} is a scripted opponent that needs a punish margin >= 0`);
+  }
+  if (punisherBase === null && punishMargin !== null) {
+    throw new Error(`a punish margin needs a punish:<base> opponent, not ${opponentBotId}`);
+  }
+  const opponentBotBase = punisherBase ?? opponentBotId;
+  const punisher = punisherBase === null ? null : emptyStackPunisherStats(punisherBase, punishMargin);
+  // The punisher's own casts, by effect id, so their impacts are attributed.
+  const punisherEffects = new Map();
+  let punisherCastTick = null;
   let candidateNextTick = 1;
   const rows = [];
   const probes = [];
@@ -618,7 +644,23 @@ export function runEdgerV2CadenceMatch({
   };
   const decisionTicks = [];
   // Descriptive playstyle diagnostics; the tracker only reads engine state.
-  const playstyle = createPlaystyleTracker(candidateActor);
+  const playstyle = createPlaystyleTracker(candidateActor, punisher
+    ? {
+        onSpellImpact: (event, impact) => {
+          const spellId = punisherEffects.get(event.effect_id);
+          if (spellId === undefined) {
+            return;
+          }
+          punisherEffects.delete(event.effect_id);
+          const counts = punisher.impacts[spellId];
+          counts.casts += 1;
+          counts.troops_hit += impact.troops_hit;
+          counts.troops_killed += impact.troops_killed;
+          counts.troop_value += impact.troop_value;
+          counts.tower_damage += impact.tower_damage;
+        },
+      }
+    : {});
 
   while (engine.state.tick < maxTicks && !engine.getMatchResult()) {
     const tick = engine.state.tick + 1;
@@ -801,8 +843,22 @@ export function runEdgerV2CadenceMatch({
       }
     } else if (!opponentModel && tick >= opponent.nextDecisionTick) {
       const legalActions = enumerateLegalCardActions({ engine, actor: opponentActor });
-      const selected = selectBotAction({
-        botId: opponentBotId,
+      let selected = null;
+      if (punisher) {
+        punisher.decisions += 1;
+        const cast = selectStackPunisherCast({ engine, actor: opponentActor, margin: punishMargin });
+        if (cast && legalActions.some((candidate) =>
+          candidate.cardId === cast.cardId && candidate.x === cast.x && candidate.y === cast.y)) {
+          selected = { type: "PLAY_CARD", cardId: cast.cardId, x: cast.x, y: cast.y };
+          punisher.casts[cast.cardId].casts += 1;
+          punisher.casts[cast.cardId].value_at_decision += cast.value;
+          punisherCastTick = tick;
+        } else if (cast) {
+          punisher.illegal_attempts += 1;
+        }
+      }
+      selected ??= selectBotAction({
+        botId: opponentBotBase,
         engine,
         actor: opponentActor,
         legalActions,
@@ -810,7 +866,7 @@ export function runEdgerV2CadenceMatch({
         edgerModel: edgerBotModel,
       });
       opponent.nextDecisionTick = tick + rollDecisionDelayTicks({
-        botId: opponentBotId,
+        botId: opponentBotBase,
         rng: opponent.rng,
       });
       if (selected?.type === "PLAY_CARD") {
@@ -826,9 +882,26 @@ export function runEdgerV2CadenceMatch({
     }
     actionStream.push(...actions);
     playstyleBeforeStep(playstyle, engine, actions);
+    const eventsBeforeStep = engine.state.replay.events.length;
     engine.step(actions);
     if (engine.shouldStartOvertime()) {
       engine.setOvertime(true);
+    }
+    if (punisherCastTick !== null) {
+      // Bind the punisher's cast to its effect before any impact is counted.
+      const events = engine.state.replay.events;
+      let bound = false;
+      for (let index = eventsBeforeStep; index < events.length; index += 1) {
+        const event = events[index];
+        if (event.type === "card_played" && event.actor === opponentActor && event.tick === punisherCastTick) {
+          punisherEffects.set(event.effect_id, event.card_id);
+          bound = true;
+        }
+      }
+      if (!bound) {
+        throw new Error(`the engine refused the stack punisher's cast at tick ${punisherCastTick}`);
+      }
+      punisherCastTick = null;
     }
     playstyleAfterStep(playstyle, engine);
     if (forced) {
@@ -889,6 +962,7 @@ export function runEdgerV2CadenceMatch({
     candidate_actor: candidateActor,
     cadence,
     opponent: opponentBotId,
+    ...(punisher ? { punish_margin: punisher.punish_margin } : {}),
     mode,
     winner: result.winner,
     reason: result.reason,
@@ -906,6 +980,7 @@ export function runEdgerV2CadenceMatch({
       deployment_interval_histogram: deploymentIntervals,
       deployments_by_card: deploymentsByCard,
       playstyle_diagnostics: finishPlaystyle(playstyle),
+      ...(punisher ? { punisher } : {}),
       ...(opponentModel
         ? {
             opponent_decisions: opponentModelStats.decisions,

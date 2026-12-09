@@ -1,7 +1,12 @@
-# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026)
+# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026), stopped at its opponent check (December 9, 2026)
 
-**Status: design approved December 8, 2026. Nothing has
-been implemented, played or trained.** This is approach (b) of
+**Status: stopped at the opponent check on December 9, 2026, so the
+comparison returns to the owner
+([result](#opponent-check-result-december-9-2026)).** Neither wrapped opponent
+met the bar at m = 1 or m = 2. The punisher, its `evaluate` and `train-arm`
+options and their tests are implemented
+([training doc](EDGER_TRAINING.md)). Nothing was trained, and nothing in the
+population (BC seeds 20260760–20260783, plans r42–r65) was used. This is approach (b) of
 `progress.md` Next Task 2 (improve c3 from the owner's November 28
 play-test), which the owner chose on December 8 after closing the
 [card-entropy comparison](EDGER_CARD_ENTROPY_COMPARISON.md#owner-decision-december-8-2026)
@@ -365,9 +370,84 @@ the pilot.
 4. Give Arrows and Fireball equal weight in the held-out stacking endpoint. Apply the paired interval rules for both match strength and stacking before carrying the treatment forward.
 5. Evaluate every child against the wrapped heuristic at the selected margin and report those results descriptively.
 
+## Opponent check result (December 9, 2026)
+
+**Stop: no margin passes for both opponents.** By the rule above the
+comparison returns to the owner before any training. Run `PU` =
+`~/edge_royale-runs/20261208-stack-punisher.noindex/` (`check/check.json`,
+`check/breakdown.json`).
+
+- **Valid.** The unwrapped retired v1 and heuristic replayed `PB`'s 400 games
+  each exactly (action-stream and final-state hashes and points). Every
+  evaluation passed its repeat and legality checks, with 0 illegal attempts by
+  either side and no cast the engine refused.
+- **Bar** (all of the opponent's landed spells, against its own base in
+  `PB`):
+
+| Opponent | Arrows value per landed cast (bar) | Net troop trade a game (bar) | Passes |
+| --- | --- | --- | --- |
+| Retired v1 (base) | 3.08 | −0.51 | — |
+| `punish:edger`, m = 1 | 2.87 (4.08) | −1.31 (+1.49) | no |
+| `punish:edger`, m = 2 | 2.99 (4.08) | −0.98 (+1.49) | no |
+| Heuristic (base) | 2.90 | −4.03 | — |
+| `punish:edger_heuristic`, m = 1 | 2.72 (3.90) | −4.57 (−2.03) | no |
+| `punish:edger_heuristic`, m = 2 | 2.77 (3.90) | −4.35 (−2.03) | no |
+
+Wrapping made both opponents' spell trades slightly worse, not better.
+
+**Why (descriptive, chooses nothing; `check/breakdown.py`).** The
+punisher's own casts are the ones it chose; the base's are the rest of the
+opponent's landed casts.
+
+- **The punisher's own casts gain, but less than they aimed for.** Its Arrows
+  land 3.64–4.34 elixir of troop value (0.57–1.19 a game), its Fireballs
+  3.88–4.81 (0.23–0.59 a game), so its own casts net about +0.9 elixir a
+  game (0.86–0.90). At the decision the same casts were worth 4.94–5.57 (Arrows) and
+  6.35–7.24 (Fireball). Aiming at current positions loses 1.1–1.5 elixir an
+  Arrows cast and 2.3–3.1 a Fireball by impact (Fireball travels).
+- **The base bot's own spells got worse and stayed about as frequent.** The
+  opponent's Arrows casts a game barely changed (3.37–3.41 against 3.38 for
+  the retired v1; 3.79–3.80 against 3.89 for the heuristic). The base's
+  remaining Arrows land 2.34–2.66 a cast against 2.90–3.08 unwrapped, and its
+  Fireballs 2.00–2.45 against 2.57–3.01. Most likely the punisher takes the
+  best stacks and the base then spends its spells on weaker targets, so the
+  punisher's casts displace the base's rather than adding to them.
+- **c3's score and stacking did not change.** Its score against the wrapped opponents is
+  0.915–0.920 (retired v1 unwrapped 0.917) and 0.965 (heuristic 0.960). Its
+  stacking share (mean of the Arrows and Fireball profitable-target shares) is
+  0.178–0.189, against 0.179 and 0.185 unwrapped.
+
+**What the owner can choose** (each needs its own design or decision):
+
+- **A redesigned punisher, checked the same way before any training.** It
+  would aim at each troop's position at impact rather than at the decision,
+  and be the opponent's only spell caster, so its casts add to the base's play
+  rather than displace its spells. An upper bound, not evidence: if every
+  punisher cast landed its decision-time value and the base cast no spells,
+  the retired v1 wrapper at m = 1 would net about +3.5 elixir a game and land
+  about 4.9 a cast. But removing the base's spells also removes their tower
+  damage and changes the opponent beyond punishment. c3's unchanged score
+  suggests stacking may cost it little even against a better punisher.
+- **Leave (b)** and design the value-based card-use proposal, or the
+  sameness comparison.
+
+The comparison's population (BC seeds 20260760–20260783, plans r42–r65) is
+still unused. The wrapper equivalence on `FR`'s r6 parent, the reproduction
+of c3, the seed ledger, the analysis dry run and the freeze were not run,
+because the check comes first and stopped the comparison.
+
 ## Validation
 
-Docs only; no code changed and nothing was played or trained. Figures:
+- December 9, 2026: `PYTHON=/usr/local/bin/python3 npm test`: 318/318 pass,
+  including the new punisher tests (`tests/edger-stack-punisher.test.js`,
+  `tests/test_edger_v2_cadence.py`, the candidate recipe's refusal in
+  `tests/edger-candidate-campaign.test.js`).
+- December 9, 2026: opponent check, `~/edge_royale-runs/20261208-stack-punisher.noindex/check/run.sh` (from
+  the source snapshot `source/`: base `4698442` plus `source.patch`; Node
+  v26.13.1; about 3 minutes), then `/usr/local/bin/python3 -I check.py` and
+  `/usr/local/bin/python3 -I breakdown.py` in `check/`.
+
+Design (December 8), docs only. Figures:
 `/usr/local/bin/python3 -I figures.py` in
 `~/edge_royale-runs/20261208-stack-punisher-design.noindex/` (reads `PB`'s
 and `CP`'s evaluation files and the `training_opponents` lists of `CE`'s plans

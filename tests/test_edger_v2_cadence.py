@@ -743,6 +743,78 @@ class CadenceLearnerTests(unittest.TestCase):
                 cadence.run_train_iteration(SimpleNamespace(**after))
                 self.assertEqual(torch.load(root / "out1.pt", weights_only=False)["card_entropy_bonus"], 0.03)
 
+    def test_the_stack_punish_mix_is_recorded_and_fixed_for_an_arm(self) -> None:
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        episodes = {f"ep{index}": self._card_choice_episode(120 + index)[0] for index in range(2)}
+        for episode_id, episode in episodes.items():
+            # A wrapped plan opponent names its base as the critic stratum.
+            episode["header"] = {**episode["header"], "episode_id": episode_id,
+                                 "opponent": "punish:edger", "opponent_stratum": "edger", "punish_margin": 1}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = seeded_policy()
+            training.save_checkpoint(root / "parent.pt", training.checkpoint_payload(
+                model=model, optimizer=torch.optim.Adam(model.parameters(), lr=1e-3), phase="bc", seed=7,
+                manifest_hash="test", dataset_checksum="test", parent_checkpoint=None, vocab=VOCAB, metrics={},
+            ))
+
+            def collection(name: str, **mix: object) -> str:
+                path = root / f"collection-{name}.json"
+                path.write_text(json.dumps({"episodes": [
+                    {"match_index": index, "header": str(root / f"{episode}.json")}
+                    for index, episode in enumerate(episodes)
+                ], **mix}))
+                return str(path)
+
+            arguments = dict(
+                checkpoint=str(root / "parent.pt"), parent=str(root / "parent.pt"),
+                collection=collection("plan"), delay_mode="learned", arm="test", iteration=0,
+                out=str(root / "plain.pt"), metrics_out=str(root / "plain.json"), learning_rate=1e-3,
+                batch_size=16, value_loss_weight=0.5, entropy_bonus=0.001, loss_mode="full",
+                card_kl_coefficient=0.0, card_kl_rows="all", decompose_every=0, seed=1,
+            )
+            loader = lambda path: episodes[Path(path).stem]
+            with mock.patch.object(cadence, "load_cadence_episode", loader), mock.patch("builtins.print"):
+                cadence.run_train_iteration(SimpleNamespace(**arguments))
+                plain = torch.load(root / "plain.pt", weights_only=False)
+                for key in cadence.STACK_PUNISH_KEYS:
+                    self.assertNotIn(key, plain)
+                    self.assertNotIn(key, json.loads((root / "plain.json").read_text()))
+                punish = dict(arguments, collection=collection("m1", opponent_mix="stack-punish", punish_margin=1),
+                              out=str(root / "punish.pt"), metrics_out=str(root / "punish.json"))
+                cadence.run_train_iteration(SimpleNamespace(**punish))
+                saved = torch.load(root / "punish.pt", weights_only=False)
+                for recorded in (saved, saved["metrics"], json.loads((root / "punish.json").read_text())):
+                    self.assertEqual((recorded["opponent_mix"], recorded["punish_margin"]), ("stack-punish", 1))
+                # The record changes nothing in the update itself.
+                for name, tensor in plain["model_state"].items():
+                    self.assertTrue(torch.equal(tensor, saved["model_state"][name]), name)
+                after = dict(punish, checkpoint=str(root / "punish.pt"), iteration=1, out=str(root / "out1.pt"),
+                             metrics_out=str(root / "out1.json"))
+                for name, mix in (("plan2", {}), ("m2", {"opponent_mix": "stack-punish", "punish_margin": 2}),
+                                  ("inf", {"opponent_mix": "stack-punish", "punish_margin": "inf"}),
+                                  ("league", {"opponent_mix": "snapshot-league"})):
+                    with self.assertRaisesRegex(ValueError, "opponent mix or punish margin changed within an arm"):
+                        cadence.run_train_iteration(SimpleNamespace(**dict(after, collection=collection(name, **mix))))
+                cadence.run_train_iteration(SimpleNamespace(**after))
+                self.assertEqual(torch.load(root / "out1.pt", weights_only=False)["punish_margin"], 1)
+                # A plan arm cannot continue into a stack-punish collection either.
+                with self.assertRaisesRegex(ValueError, "opponent mix or punish margin changed within an arm"):
+                    cadence.run_train_iteration(SimpleNamespace(**dict(
+                        arguments, checkpoint=str(root / "plain.pt"), iteration=1, out=str(root / "x.pt"),
+                        collection=collection("m1b", opponent_mix="stack-punish", punish_margin=1))))
+                for mix, message in (({"punish_margin": 1}, "needs the stack-punish opponent mix"),
+                                     ({"opponent_mix": "stack-punish", "punish_margin": -1}, "invalid punish margin"),
+                                     ({"opponent_mix": "stack-punish", "punish_margin": True}, "invalid punish margin"),
+                                     ({"opponent_mix": "stack-punish"}, "invalid punish margin")):
+                    with self.assertRaisesRegex(ValueError, message):
+                        cadence.run_train_iteration(SimpleNamespace(**dict(
+                            arguments, out=str(root / "y.pt"), collection=collection("bad", **mix))))
+
     def test_heldout_capture_below_the_parent_is_flagged(self) -> None:
         def capture(rows: int, argmax: int, p: float | None) -> dict:
             entry = {

@@ -59,6 +59,11 @@ DELAY_MODES = ("learned", "fixed_one_tick")
 LOSS_MODES = ("full", "critic_only", "value_detached", "critic_head")
 # Modes with no actor loss: only the value loss is optimized.
 CRITIC_LOSS_MODES = ("critic_only", "critic_head")
+# Eleventh comparison: a collection whose plan opponents were all wrapped as
+# stack punishers (scripts/edger-stack-punisher.mjs) records this mix and its
+# margin; the learner records both in every checkpoint of the arm.
+STACK_PUNISH_MIX = "stack-punish"
+STACK_PUNISH_KEYS = ("opponent_mix", "punish_margin")
 # Parameters a critic_head update may change; every other one is the actor's.
 CRITIC_HEAD_MODULES = ("value_head", "value_stratum_embedding")
 # Training reward potentials (scripts/edger-reward-core.mjs). Every episode in
@@ -805,6 +810,23 @@ def parameter_drift(model: nn.Module, reference: nn.Module) -> dict[str, dict[st
 # Commands
 
 
+def stack_punish_settings(collection: dict[str, Any]) -> dict[str, Any]:
+    """The stack-punish settings a collection records, or {} for any other mix.
+
+    A plan or snapshot league collection adds nothing to the checkpoint, so
+    those arms write the same checkpoints as before.
+    """
+    if collection.get("opponent_mix") != STACK_PUNISH_MIX:
+        if "punish_margin" in collection:
+            raise ValueError("a punish margin needs the stack-punish opponent mix")
+        return {}
+    margin = collection.get("punish_margin")
+    if not (margin == "inf" or (isinstance(margin, (int, float)) and not isinstance(margin, bool)
+                                and math.isfinite(margin) and margin >= 0)):
+        raise ValueError(f"invalid punish margin {margin!r}")
+    return {"opponent_mix": STACK_PUNISH_MIX, "punish_margin": margin}
+
+
 def run_train_iteration(args: argparse.Namespace) -> None:
     if args.delay_mode not in DELAY_MODES:
         raise ValueError(f"--delay-mode must be one of {DELAY_MODES}")
@@ -863,6 +885,9 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         )
     if collection.get("action_space_version", training.ACTION_SCHEMA) != action_space:
         raise ValueError("collection and checkpoint action spaces differ")
+    opponent_mix = stack_punish_settings(collection)
+    if optimizer_restored and {key: checkpoint[key] for key in STACK_PUNISH_KEYS if key in checkpoint} != opponent_mix:
+        raise ValueError("opponent mix or punish margin changed within an arm")
     episode_paths = [Path(item["header"]) for item in sorted(collection["episodes"], key=lambda item: item["match_index"])]
 
     updates = []
@@ -958,6 +983,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         "opportunity_card_weight": opportunity_card_weight,
         "opportunity_card_weight_classes": opportunity_card_weight_classes,
         "card_entropy_bonus": card_entropy_bonus,
+        **opponent_mix,
         "optimizer_restored": optimizer_restored,
         "budget": {
             "episodes": len(updates),
@@ -1090,6 +1116,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         "opportunity_card_weight": opportunity_card_weight,
         "opportunity_card_weight_classes": opportunity_card_weight_classes,
         "card_entropy_bonus": card_entropy_bonus,
+        **opponent_mix,
         "warm_start": warm_start,
         "iteration": args.iteration,
         "seed": args.seed,
@@ -1356,6 +1383,7 @@ def lineage_problems(
                and checkpoint.get("card_kl_coefficient") == recipe["card_kl_coefficient"]
                and checkpoint.get("opportunity_card_weight") == recipe["opportunity_card_weight"]
                and checkpoint.get("card_entropy_bonus", 0) == recipe["card_entropy_bonus"]
+               and checkpoint.get("opponent_mix", "plan") == recipe["opponent_mix"]
                and not checkpoint.get("warm_start")
                and checkpoint.get("seed") == recipe["torch_seed"]
                and checkpoint.get("action_space_version") == recipe["action_space_version"]
