@@ -1,12 +1,12 @@
-# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026), stopped at its opponent check (December 9, 2026)
+# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026), redesigned opponent check passed (December 9, 2026)
 
-**Status: stopped at the opponent check on December 9, 2026, so the
-comparison returns to the owner
-([result](#opponent-check-result-december-9-2026)).** Neither wrapped opponent
-met the bar at m = 1 or m = 2. The punisher, its `evaluate` and `train-arm`
-options and their tests are implemented
-([training doc](EDGER_TRAINING.md)). Nothing was trained, and nothing in the
-population (BC seeds 20260760–20260783, plans r42–r65) was used. This is approach (b) of
+**Status: the redesigned opponent check passed at m* = 1 on December 9, 2026
+([result](#redesigned-opponent-check-result-december-9-2026)).** The first
+punisher's check stopped the comparison earlier that day
+([result](#opponent-check-result-december-9-2026)); the owner then approved one
+redesigned check ([decision](#owner-decision-on-december-9-2026)). The
+pre-training checks come next. Nothing has been trained, and nothing in the
+population (BC seeds 20260760–20260783, plans r42–r65) has been used. This is approach (b) of
 `progress.md` Next Task 2 (improve c3 from the owner's November 28
 play-test), which the owner chose on December 8 after closing the
 [card-entropy comparison](EDGER_CARD_ENTROPY_COMPARISON.md#owner-decision-december-8-2026)
@@ -534,8 +534,93 @@ next (decision 5).
   m = ∞ it removes the base's spells), so a replacement check is needed.
 - **Fail:** (b) closes (decision 5).
 
+## Redesigned opponent check result (December 9, 2026)
+
+**Pass: m* = 1.** Both wrapped opponents cleared both bars at m = 1 (and at
+m = 2). Under decision 5 the outstanding pre-training checks come next,
+before any of the 24 pairs. Run `PR` =
+`~/edge_royale-runs/20261209-stack-punisher-redesign.noindex/`
+(`check/check.json`; source `21547ba`).
+
+- **Valid.** The unwrapped retired v1 and heuristic replayed `PB`'s games
+  exactly (400/400 each), and the December 8 punisher at m = 1 replayed
+  `PU`'s (400/400 against each base). So the new code leaves the base bots
+  and the first punisher unchanged. Every evaluation passed its repeat and
+  legality checks with 0 illegal attempts by either side. No forecast
+  diverged from the live engine, and every cast landed on the tick the
+  punisher forecast.
+- **Bar** (every landed opponent spell is the punisher's):
+
+| Opponent | Arrows value per landed cast (bar) | Net troop trade a game (bar) | Passes |
+| --- | --- | --- | --- |
+| Retired v1 (base, `PB`) | 3.08 | −0.51 | — |
+| `punish:edger` impact-sole, m = 1 | 4.98 (4.08) | +4.93 (+1.49) | yes |
+| `punish:edger` impact-sole, m = 2 | 5.59 (4.08) | +3.61 (+1.49) | yes |
+| Heuristic (base, `PB`) | 2.90 | −4.03 | — |
+| `punish:edger_heuristic` impact-sole, m = 1 | 4.92 (3.90) | +4.40 (−2.03) | yes |
+| `punish:edger_heuristic` impact-sole, m = 2 | 5.57 (3.90) | +3.21 (−2.03) | yes |
+
+**Spell frequency and tower damage** (decision 4; per game against c3;
+reported, chooses nothing). Troop plays are card plays minus spell casts
+(for the bases, minus landed casts, so they may be a few hundredths high).
+
+| Opponent | Arrows | Fireball | Spell tower damage | Total tower damage | Crowns | Troop plays | c3's score (95% paired bootstrap) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Retired v1 (base) | 3.38 | 0.80 | 84 | 2,451 | 0.46 | 23.4 | 0.917 [0.890, 0.943] |
+| `punish:edger`, m = 1 | 1.97 | 0.51 | 21 | 2,961 | 0.61 | 27.4 | 0.802 [0.763, 0.843] |
+| `punish:edger`, m = 2 | 1.18 | 0.20 | 11 | 2,796 | 0.56 | 25.9 | 0.855 [0.820, 0.888] |
+| Heuristic (base) | 3.89 | 2.54 | 193 | 2,351 | 0.36 | 20.3 | 0.960 [0.940, 0.978] |
+| `punish:edger_heuristic`, m = 1 | 1.81 | 0.45 | 19 | 3,049 | 0.55 | 27.1 | 0.858 [0.825, 0.890] |
+| `punish:edger_heuristic`, m = 2 | 1.09 | 0.15 | 11 | 2,974 | 0.54 | 26.4 | 0.878 [0.845, 0.910] |
+
+- **Tower pressure rose rather than fell.** At m = 1 the spells' tower
+  damage fell by 63 and 174 a game, but the opponents' total tower damage on
+  c3 rose by 510 and 698 a game, and their crowns from 0.46 and 0.36 to 0.61
+  and 0.55. The elixir no longer
+  spent on low-value spells goes to troops: about 4 (retired v1) and 7
+  (heuristic) more troop plays a game at m = 1.
+- **The redesigned opponents are clearly stronger against c3.** c3 lost 79
+  and 57 of 400 games at m = 1, against 33 and 16 unwrapped; its score fell
+  by 0.115 and 0.10. Some of that is punished stacking and some is the extra
+  troops; this check does not separate them.
+- **The forecast is accurate.** All 1,511 landed Arrows casts at m = 1 took
+  exactly their forecast value, as did 381 of 386 landed Fireballs (forecast
+  6.03 a cast, landed 6.03). The rare misses are c3 playing, or a deploy or
+  spell resolving, before a Fireball lands.
+- **The two wrapped opponents often play the same game:** 176 of 400 at
+  m = 1 and 177 at m = 2 (unwrapped, 1 of 30 in a smoke run). Without spells
+  the retired v1, which scores plays with the heuristic's prior, often
+  chooses the heuristic's troop plays. A stack-punish arm B would therefore
+  train against less varied opponents than arm A.
+- c3's stacking share against the wrapped opponents is 0.165–0.184 (0.179 and
+  0.185 unwrapped). c3 does not learn here; the share only describes the
+  games. The opponents now hold Arrows 78–85% and Fireball 93–96% of the time
+  (unwrapped 48–56% and 70–90%), since only a punisher cast spends them.
+- Each evaluation took about 20 seconds (7 workers); the forecast adds little
+  to the cost of a game.
+
+**Before any of the 24 pairs** (the design's "Before freezing", adjusted for
+this variant):
+
+- `train-arm` must play the variant (it refuses it today), recorded and fixed
+  per arm like the margin, and refused by the candidate recipe.
+- The design's wrapper-equivalence check (arm B at m = ∞ reproduces arm A's
+  iteration-0 games) cannot hold for this variant, because at m = ∞ it still
+  removes the base's spells. It needs a replacement that shows the arm plays
+  the intended opponent.
+- The reproduction of c3 from the new source, a fresh run of `CE`'s seed
+  ledger, the comparison's analysis with its dry run on synthetic results,
+  and one `FROZEN.txt`.
+
 ## Validation
 
+- December 9, 2026 (redesign): `PYTHON=/usr/local/bin/python3 npm test`:
+  323/323 pass, including the impact-sole tests in
+  `tests/edger-stack-punisher.test.js`.
+- December 9, 2026 (redesign): redesigned opponent check,
+  `~/edge_royale-runs/20261209-stack-punisher-redesign.noindex/check/run.sh`
+  (from `source/`, a `git archive` of `21547ba`; Node v26.13.1; about 3
+  minutes), then `/usr/local/bin/python3 -I check.py` in `check/`.
 - December 9, 2026: `PYTHON=/usr/local/bin/python3 npm test`: 318/318 pass,
   including the new punisher tests (`tests/edger-stack-punisher.test.js`,
   `tests/test_edger_v2_cadence.py`, the candidate recipe's refusal in
