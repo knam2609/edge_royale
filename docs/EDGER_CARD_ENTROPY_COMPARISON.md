@@ -491,7 +491,8 @@ The owner closed the comparison at the dose screen and chose (b) next.
   worth playing, which (b) leaves open.
 - `CE`'s run artifacts and unused seeds (BC seeds 20260760–20260783, plans
   r42–r65) stay in the local run directory. A later comparison may use them
-  under its own design and freeze.
+  under its own design and freeze. (The eleventh comparison used them on
+  December 12, 2026; see [its result](EDGER_STACK_PUNISHER_COMPARISON.md#result-december-12-2026).)
 
 ## What it does not test
 

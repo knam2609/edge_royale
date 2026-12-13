@@ -1,15 +1,21 @@
-# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026), redesigned opponent check passed and pre-training checks done (December 9, 2026)
+# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026), redesigned opponent check passed and pre-training checks done (December 9, 2026), run and not carried (December 12, 2026)
 
-**Status: the redesigned opponent check passed at m* = 1 on December 9, 2026
+**Status: complete on December 12, 2026; (b) is not carried**
+([result](#result-december-12-2026)). The punishers reduced stacking, but
+the match cost against the −0.05 margin is unresolved, so by the fixed rule a
+larger follow-up needs its own design; the owner chooses what comes next. The
+stacking reduction did not come from fewer troop deployments or spell spam;
+it is consistent with better spacing. No child is a promotion candidate, and
+c3 stays live. The owner approved the comparison as redesigned, with two
+fixes before the freeze ([decision](#owner-decision-on-december-12-2026));
+both were done and checked before it. The redesigned opponent check passed at m* = 1 on December 9
 ([result](#redesigned-opponent-check-result-december-9-2026)), and the
 pre-training checks passed the same day
-([checks](#pre-training-checks-december-9-2026)). The freeze and the 24 pairs
-wait for the owner's go-ahead**, because training stays gated and the
-redesign changed parts of the approved design (listed in the checks). The
+([checks](#pre-training-checks-december-9-2026)). The
 first punisher's check stopped the comparison earlier that day
 ([result](#opponent-check-result-december-9-2026)); the owner then approved one
 redesigned check ([decision](#owner-decision-on-december-9-2026)). Nothing in
-the population (BC seeds 20260760–20260783, plans r42–r65) has been trained. This is approach (b) of
+the population (BC seeds 20260760–20260783, plans r42–r65) was trained before the freeze. This is approach (b) of
 `progress.md` Next Task 2 (improve c3 from the owner's November 28
 play-test), which the owner chose on December 8 after closing the
 [card-entropy comparison](EDGER_CARD_ENTROPY_COMPARISON.md#owner-decision-december-8-2026)
@@ -254,7 +260,15 @@ n pairs, two-sided 95% t intervals with n − 1 df.
   - each opponent's score, and the score and stacking share against the
     punisher;
   - policy diagnostics, and per iteration the training games' results by
-    opponent.
+    opponent;
+  - **where a change in stacking comes from** (added December 12, 2026, before
+    the freeze, at the owner's request): paired B − A intervals of troop
+    deployments per game (fewer troops); spell casts per game and troop value
+    per Arrows cast (spell spam); the most troops one Arrows reaches, and the
+    stacking change that troop deployments do not explain at arm A's
+    least-squares slope of the stacking share on troop deployments across its
+    children (spacing). The diagnostics do not count troops on the field, so
+    spacing is inferred, not measured.
 
 ### Decision (fixed before output)
 
@@ -270,6 +284,9 @@ n pairs, two-sided 95% t intervals with n − 1 df.
 - v "unresolved" or "control lower": training against the punisher at m* does
   not reduce stacking. Report it; the owner chooses what comes next (for
   example the value-based card-use proposal, or the sameness comparison).
+  The report words the two apart (December 12): "unresolved" means this
+  sample does not show a reduction, which is not evidence of no effect;
+  "control lower" means the control stacked less.
 - **Every outcome:** no child is a promotion candidate, and every export stays
   `diagnostic_only_not_promotable`. c3 stays live.
 
@@ -284,6 +301,15 @@ As in the eighth to tenth comparisons:
 - a missing primary score or stacking share makes the result incomplete, with
   no labels;
 - no run is removed or replaced for its score.
+
+Added December 12, 2026, before the freeze ([owner
+decision](#owner-decision-on-december-12-2026)):
+- every child needs an explicit parity result for its own model: none after
+  the infrastructure retry makes the result incomplete, and a failed parity
+  makes the child engineering-invalid even if its list omits it;
+- a legality or repeatability refusal is an engineering finding, not an
+  infrastructure failure: the evaluation is not retried, and a refusal in
+  any attempt stays recorded.
 
 ### Size
 
@@ -711,8 +737,162 @@ On the owner's go-ahead: one `FROZEN.txt` (plan, runner, analysis, config,
 `make-config.py`, ledger, parity script, dry run, source and inputs), then
 `run.py`.
 
+## Owner decision on December 12, 2026
+
+1. Approve the redesigned comparison at m* = 1, all 24 pairs, the replacement
+   checks (the wrapper check and the same-start check) and the descriptive
+   evaluation against `punish:edger_heuristic`.
+2. Accept the stronger and less varied opponents as part of arm B's combined
+   training treatment. The comparison can establish whether the recipe
+   improves Edger's behaviour while keeping its strength; which part of it
+   causes that can wait.
+3. Before freezing, require explicit parity passes for all 48 children, and
+   make sure a retry cannot clear a legality or determinism failure. Add
+   regression tests for both and rerun the affected pre-training checks.
+4. Then freeze and run the full comparison locally, with the endpoints and the
+   −0.05 margin unchanged. Report whether reduced stacking comes from better
+   spacing, fewer troop deployments or spell spam.
+5. No promotion, and no change to live c3.
+
+### Fixes before the freeze (December 12, 2026)
+
+A decision review earlier that day showed both defects on synthetic data:
+`analyze.py` carried with 0 of 48 parity reports, and `run.py`'s `evaluate`
+returned a clean evaluation when a refusal was followed by a successful
+retry. In `PS` (`plan.md` and `README.md` record them):
+
+- **`run.py`:** `evaluate` does not retry an evaluation refused by its
+  repeatability or legality check, and a refusal in any attempt stays
+  recorded. The new `parity_check` accepts only an explicit report for the
+  child's own model, never retries a failed one, and records none after the
+  infrastructure retry as missing.
+- **`analyze.py`:** a missing parity report makes the result incomplete (no
+  labels); a failed parity makes the child engineering-invalid even if its
+  list omits it; the report words v "unresolved" (this sample does not show a
+  reduction, which is not evidence of no effect) apart from "control lower";
+  and a descriptive section shows where a change in stacking comes from
+  ([Endpoints](#endpoints)). Endpoints, margin and decision order are
+  unchanged.
+- **Tests:** the dry run grew from 25 to 32 cases (missing and unflagged
+  parity, a refused primary evaluation, both no-reduction wordings, the
+  mechanism section), and new runner checks (`dryrun/runner_checks.py`, 16)
+  drive `run.py`'s `evaluate`, `parity_check` and `final_child` with a
+  scripted step, then whole synthetic comparisons through `analyze.py`,
+  including a refusal that a retry would clear and no parity report for any
+  of the 48 children. Both pass. With the December 9 logic restored in a
+  copy, 5 runner checks and 3 dry-run cases fail, each a wrong carry.
+- **Runner smoke rerun** (`smoke-2/`, outside the population; `smoke/` keeps
+  December 9's): passed. Both pairs passed the same-start and plan checks,
+  the killed arm resumed, and every child passed explicit parity and
+  completed its four evaluations on the first attempt. It reproduced
+  December 9's smoke: the same BC parent, scores and analysis, and final
+  models equal apart from `training.dataset_checksum`, which covers the
+  episode headers' paths.
+- `config.json` is unchanged byte for byte; `SHA256SUMS` was refreshed
+  (4,319 files).
+
+### Freeze
+
+`FROZEN.txt` (220 files: `plan.md`, `run.py`, `analyze.py`,
+`make-config.py`, `config.json`, `ledger.mjs`, `parity.mjs`, both dry runs,
+`inputs/`, `seeds/`, `repo-commit.txt`, `source-base.txt` and `source/` at
+`ddb223a`) was written and verified before any population output. `run.py`
+started at 01:29 local on December 12, 2026, detached (`PS/runner.pid`,
+`PS/runner.log`), and passed its own freeze check. The result is
+[below](#result-december-12-2026).
+
+## Result (December 12, 2026)
+
+**(b) is not carried: the punishers reduce stacking, but the match cost is
+unresolved against the −0.05 margin** (the [decision](#decision-fixed-before-output)'s
+"cost unresolved" rule). A larger follow-up needs its own design, and the
+owner chooses what comes next. No child is a promotion candidate, every
+export stays `diagnostic_only_not_promotable`, and c3 stays live.
+`PS/analysis.md` has every table.
+
+**Run.** `run.py` ran from 01:29 to 05:32 local on December 12 (about 4
+hours, against the 7 planned and the 12-hour cap), and `shasum -a 256 -c
+FROZEN.txt` passed after it. All 48 children trained 1,536 updates on their
+first attempt (none collapsed, stopped early or resumed) and passed explicit
+parity for their own models on the first attempt. All 192 evaluations (144
+held-out, 48 against the punisher) completed on the first attempt, with no
+refusal and no illegal action. The result is complete, with no
+engineering-invalid child.
+
+**Endpoints** (n = 24, two-sided 95% t):
+
+| Endpoint | A | B | Mean [95% t] | Label |
+| --- | --- | --- | --- | --- |
+| d = B − A, primary score | 0.8437 | 0.7779 | −0.0658 [−0.1097, −0.0220], SD 0.1039; median −0.0604; B above A in 6 of 24 | A better; size unresolved; **cost unresolved** |
+| v = A − B, stacking share | 0.1528 | 0.1240 | +0.0287 [+0.0126, +0.0448], SD 0.0381; B lower in 17 of 24 | **punishers reduce it** |
+
+- B scored lower against the retired v1 (−0.084 [−0.134, −0.034]) and the
+  heuristic (−0.096 [−0.148, −0.044]); against aggressive the change is
+  unresolved (−0.017 [−0.060, +0.025]). Against `punish:edger_heuristic`
+  B also scored lower (−0.061 [−0.104, −0.018]) and stacked less (−0.026
+  [−0.040, −0.013]).
+- d's SD (0.104) is wider than the [design](#size) planned for
+  (0.058–0.082). One pair weighs most: B-r59 scored 0.283 against A-r59's
+  0.745 (d −0.463). It trained and evaluated normally, so it counts. Without
+  it (descriptive, not the rule) d is −0.0486 [−0.0753, −0.0219], which still
+  crosses −0.05, so the outcome does not depend on it.
+- At this run's mean and SD, an interval wholly beyond −0.05 would need about
+  170 pairs, about 7 times this run.
+
+**Where the stacking reduction comes from** (descriptive, no labels; the
+owner's question). Not from fewer troop deployments or spell spam; it is
+consistent with better spacing.
+
+- **Fewer troop deployments: no.** A deployed 25.69 troops a game and B
+  25.67 (−0.02 [−1.91, +1.87]). At arm A's slope (−0.0138 of stacking share
+  per troop deployment a game), troop deployments explain +0.0003 [−0.026,
+  +0.026] of the change.
+- **Spell spam: no.** B cast fewer Arrows a game, not more (1.14 in A, 0.96
+  in B; −0.17 [−1.45, +1.10]), and neither arm cast Fireball in evaluation.
+  The heaviest Arrows users look alike in both arms (three children at
+  6.8–7.0 casts a game in A, three at 6.4–6.6 in B). Troop value per Arrows cast did not change (−0.01 [−1.37, +1.35],
+  over the 10 pairs in which both children cast Arrows).
+- **Spacing: consistent.** The most troops one Arrows reaches fell from 1.78
+  to 1.62 (−0.156 [−0.236, −0.077]). The stacking change that troop
+  deployments do not explain is −0.029 [−0.055, −0.003], about all of it
+  (−0.0287). The diagnostics do not count troops on the field, so this is
+  inferred: B's troops were less often within one spell's reach of each
+  other. That could be spacing in position or in time (troops deployed apart
+  rather than together); the data cannot separate the two. Placement did not
+  become more varied: tile entropy was flat or slightly lower for every troop
+  (mini P.E.K.K.A −0.091 [−0.181, −0.0001]), and the west-lane share did not
+  change (+0.039 [−0.101, +0.179]).
+- The opponents' spells took less troop value from B: 9.25 to 8.26 elixir a
+  game (−1.00 [−1.97, −0.02]); the opponents cast 0.17 fewer Fireballs a game
+  ([−0.27, −0.07]).
+- The [Summary](#summary)'s warning (less stacking from fewer troops, as in
+  c3's weakest runs) does not describe this result: B deployed as many troops
+  and did not spam more Arrows, yet played weaker.
+
+**Training (descriptive).** B's training-game points, against the wrapped
+opponents, trailed A's at every iteration (at the last, 0.51 against 0.63
+versus the v1 and 0.58 against 0.78 versus the heuristic). The punishers'
+Arrows casts per training game rose from 0.41 at the first iteration to 1.10
+at the last.
+
 ## Validation
 
+- December 12, 2026 (the comparison, run `PS`, Node v26.13.1): from `PS`,
+  `EDGER_FROZEN_NODE="$HOME/.local/bin/node" caffeinate -is
+  /usr/local/bin/python3 -I -u run.py` (complete, `DONE`, about 4 hours);
+  then `shasum -a 256 -c FROZEN.txt` (220 files, passed) and, after
+  refreshing it, `shasum -a 256 -c SHA256SUMS` (83,599 files, passed). No
+  repo code changed, so `npm test`, the benchmark and the browser smoke were
+  not run.
+- December 12, 2026 (fixes and freeze, run `PS`, Node v26.13.1):
+  `/usr/local/bin/python3 -I -B dryrun/dryrun.py` (32 cases, passed);
+  `/usr/local/bin/python3 -I -B dryrun/runner_checks.py` (16 checks,
+  passed); `/usr/local/bin/python3 -I make-config.py`;
+  `EDGER_FROZEN_NODE="$HOME/.local/bin/node" caffeinate -is
+  /usr/local/bin/python3 -I -u run.py smoke-2` (passed); `shasum -a 256 -c
+  FROZEN.txt` and `shasum -a 256 -c SHA256SUMS` (passed). Then `run.py`,
+  detached. No repo code changed, so `npm test`, the benchmark and the
+  browser smoke were not run.
 - December 9, 2026 (pre-training checks, run `PS` =
   `~/edge_royale-runs/20261209-stack-punisher-comparison.noindex/`, source
   `ddb223a`, Node v26.13.1): `PYTHON=/usr/local/bin/python3 npm test`:
