@@ -1,9 +1,11 @@
-# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026), redesigned opponent check passed and pre-training checks done (December 9, 2026), run and not carried (December 12, 2026)
+# Eleventh comparison: opponents that punish stacking — approved design (December 8, 2026), redesigned opponent check passed and pre-training checks done (December 9, 2026), run and not carried (December 12, 2026), closed by the owner (December 14, 2026)
 
-**Status: complete on December 12, 2026; (b) is not carried**
-([result](#result-december-12-2026)). The punishers reduced stacking, but
-the match cost against the −0.05 margin is unresolved, so by the fixed rule a
-larger follow-up needs its own design; the owner chooses what comes next. The
+**Status: complete on December 12, 2026; (b) is not carried, and the owner
+closed it on December 14, 2026** ([result](#result-december-12-2026),
+[decision](#owner-decision-on-december-14-2026)). The punishers reduced
+stacking, but the match cost against the −0.05 margin is unresolved. The
+owner chose no larger follow-up; the value-based card-use proposal is the
+next design. The
 stacking reduction did not come from fewer troop deployments or spell spam;
 it is consistent with better spacing. No child is a promotion candidate, and
 c3 stays live. The owner approved the comparison as redesigned, with two
@@ -874,6 +876,25 @@ opponents, trailed A's at every iteration (at the last, 0.51 against 0.63
 versus the v1 and 0.58 against 0.78 versus the heuristic). The punishers'
 Arrows casts per training game rose from 0.41 at the first iteration to 1.10
 at the last.
+
+## Owner decision on December 14, 2026
+
+- **Closed; no larger follow-up of (b).** Stacking fell by 0.029, but the
+  match score fell by 0.066, and the interval crosses the −0.05 margin with
+  or without B-r59. Resolving it would take about 170 pairs, about 7 times
+  this run, with the mean already past the margin.
+- **Next: design the value-based card-use comparison** (`progress.md` Next
+  Task 2). A treatment that rewards the value of a spell or Giant play
+  addresses whether Edger recognizes when those cards are worth playing,
+  which (b) leaves open. It needs its own written design, a pre-set
+  endpoint, the match gates and the owner's approval before any training,
+  on fresh BC seeds and plans: this comparison's population (BC seeds
+  20260760–20260783, plans r42–r65) is spent.
+- c3 stays live. Nothing is promoted, and every export stays
+  `diagnostic_only_not_promotable`. The punisher
+  (`scripts/edger-stack-punisher.mjs`) and its `evaluate` and `train-arm`
+  options stay unchanged as diagnostic tooling; `PS` stays in the local run
+  directory.
 
 ## Validation
 
