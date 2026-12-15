@@ -41,7 +41,9 @@ descriptive: none is a gate, and measuring changed no game.
 
 ### 1. c3 never plays Giant or spells, so they clog its hand
 
-Over 2,000 games c3 played Giant once, Arrows 7 times and Fireball never.
+Over 2,000 games c3 played Giant 5 times (once against each opponent, every
+time on the same development seed and side, 203475277 as red; corrected
+December 15, 2026, from "once"), Arrows 7 times and Fireball never.
 It played each of its five cheap troops 2.0–5.4 times per game, depending on
 the opponent.
 
@@ -137,4 +139,9 @@ most 0.18 troops per cast).
   the same day) is
   [value-based card use](EDGER_CARD_VALUE_COMPARISON.md): a training-only
   reward that pays each spell cast's troop value minus its cost, so a good
-  cast earns reward and a spammed one loses it.
+  cast earns reward and a spammed one loses it. It stopped at its dose screen on
+  December 15
+  ([result](EDGER_CARD_VALUE_COMPARISON.md#dose-screen-result-december-15-2026)):
+  no weight in {1, 3, 10} brought good casts into deterministic play. At
+  w = 1 the rollouts kept Arrows and cast them better, but the deterministic
+  children almost never cast. It returns to the owner.

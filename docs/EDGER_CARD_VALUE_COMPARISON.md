@@ -2,7 +2,12 @@
 
 **Status: approved by the owner on December 15, 2026, with changes
 ([decision](#owner-decision-on-december-15-2026)); the design below includes
-them.** Nothing is implemented or trained. c3 stays live, and every model
+them. December 15: the code (`b77830e`), diagnostics v3, the reproduction of
+c3, the pre-screen check, the seed ledger, the analysis dry run and the
+runner checks are done, but the dose screen found no weight that meets its
+rule, so the comparison was not frozen or run and returns to the owner
+([screen](#dose-screen-result-december-15-2026)).** Nothing in the
+comparison's population was trained. c3 stays live, and every model
 this comparison trains is experimental and not promotable. This is the next
 step of `progress.md` Next Task 2 (improve c3 from the owner's November 28
 play-test), which the owner chose on December 14 after closing the
@@ -59,8 +64,9 @@ Every number below is read from earlier records: the
   and Fireball 0.81 times a game in iteration 0. In iterations 18–23 the same
   12 runs played them 0.25, 1.81 and 0.06 times
   ([card-entropy record](EDGER_CARD_ENTROPY_COMPARISON.md#rl-removes-giant-and-fireball)).
-- Deterministic c3 played Giant once, Arrows 7 times and Fireball never in
-  the baseline's 2,000 games. Giant, Arrows and Fireball each sit in its hand
+- Deterministic c3 played Giant 5 times (once against each opponent, all on
+  the same seed and side), Arrows 7 times and Fireball never in the
+  baseline's 2,000 games. Giant, Arrows and Fireball each sit in its hand
   95–98% of the time ([baseline](EDGER_C3_PLAYSTYLE.md)).
 - Across the 12 runs of c3's recipe, the three that cycle Arrows (c4, c7,
   c12) land 0.88–1.14 elixir of troop value per cast, and c4 and c12 are
@@ -208,8 +214,9 @@ the match ends has V = 0, so it earns −w × cost / 75.
   stop and return to the owner. Match scores are recorded and choose nothing.
 - **Why deterministic play:** the entropy screen read training rollouts,
   which kept moving while argmax play turned into Arrows spam.
-- **The 0.2:** c3 cast 7 Arrows in 2,000 games, at most 0.004 good casts a
-  game, while its games offered about 2.8 Arrows opportunity-seconds a game.
+- **The 0.2:** c3 cast 7 Arrows in 2,000 games, 6 of them good by diagnostics
+  v3 (0.003 good casts a game; [check](#pre-freeze-checks-december-15-2026)),
+  while its games offered about 2.8 Arrows opportunity-seconds a game.
   0.2 is a cast every five games: far above c3 and well short of the
   opportunities. Requiring it in two of three children keeps one child from
   carrying the pool.
@@ -437,7 +444,183 @@ The owner answered the draft's five questions and corrected one check:
 c3 stays live, and every experimental model stays non-promotable. The revised
 design is committed locally before any implementation.
 
+## Pre-freeze checks (December 15, 2026)
+
+Run directory `~/edge_royale-runs/20261215-card-value.noindex` (`CV`). The
+code is commit `b77830e`. `source/` is its `git archive` (`repo-commit.txt`)
+and `bcrepo/` a clean clone of it. Node v26.13.1.
+
+- **Code and tests:** `PYTHON=/usr/local/bin/python3 npm test` passed 329/329
+  on `b77830e`'s tree.
+- **Diagnostics v3, descriptive only** (`c3-diagnostics-v3/`): live c3
+  re-evaluated on the baseline's development seeds, 200 pairs against each of
+  the five opponents, from the clean commit. All 2,000 games reproduce the
+  baseline's action-stream and final-state hashes, and every per-game and
+  summary v2 field is equal. The summaries differ only in the timing fields
+  (`wall_seconds_*`, `inference_ms_*`), which `compare.py` now excludes; this
+  host ran faster than on November 28. c3's v3 read: 6 of its 7 Arrows casts
+  were good (none lethal), and it played no Fireball. Its 5 Giant plays (once
+  against each opponent, all on seed 203475277 as red) dealt 0, 3,052, 253,
+  3,106 and 0 tower damage. The baseline doc said c3 played Giant once; it
+  played 5 times, and the docs are corrected.
+- **Reproduction of c3** (`repro/`): arm A on `CC`'s c3 parent and plan r32,
+  from `source/`. **Passed:** 1,536/1,536 games, 24/24 iterations' exported
+  and checkpoint weights equal, and the final model is c3. No checkpoint
+  records a spell trade weight.
+- **Pre-screen check** (`screen/prescreen.json`; outside the population):
+  each screen parent's iteration 0 collected without the term and with w = 1.
+  **Passed:**
+  - On all three parents the owner-corrected iteration-0 check passed
+    (rewards changed on 125, 129 and 167 cast rows; 1,556, 1,474 and 1,361
+    earlier rows carry later terms; largest errors 2e-16 in rewards and 1e-15
+    in returns).
+  - The term-free games equal the eighth comparison's arm A iteration 0.
+  - 24 iteration-0 casts in 192 games were good: 7% of Arrows casts and 3% of
+    Fireball casts. A landed Arrows carried 0.66 elixir of troop value and a
+    Fireball 0.50, so the term at w = 1 averaged −0.078 a game.
+- **The screen** (`screen/`): frozen (`screen/FROZEN.txt`) before any of its
+  output. Two script errors that stopped before writing output were fixed
+  and re-frozen, both recorded in `FROZEN-at.txt`: `prepare.sh` first copied
+  `FR`'s 192-pair plans and stopped at its own check against `CE`'s inputs,
+  and `prescreen.sh` first wrote a log into a folder it had not made. **No
+  weight qualified** ([result](#dose-screen-result-december-15-2026)).
+- **Seed ledger** (`ledger.mjs`, `ledger.log`, `preflight/ledger.txt`):
+  `PS`'s ledger, moved on to plans r66–r101 and BC seeds 20260830–20260865.
+  **Passed** after one correction. The first run failed on 5 of r66–r101's
+  27,648 training seeds. Each of the five appears only in `CC`'s dump of its
+  own ledger (`CC/seeds/ledger-seeds.json`), in its `generator_streams`
+  list: the reconstructed streams of non-match generators (20261112, 20260926
+  and 606), which the ledger treats as precautionary. `CE`'s and `PS`'s
+  ledgers read that dump as a plan file and so counted every value in it as
+  required. That never mattered for r42–r65, which had no such coincidence.
+  The ledger now reads the dump by its fields: recorded seeds are required,
+  and the generator lists keep the generators' own classification. The five
+  are reported as precautionary coincidences. r42–r65 regenerate equal to
+  `PS`'s plans, and no BC parent file or recorded `bc_seed` holds
+  20260830–20260865.
+- **Analysis dry run** (`dryrun/dryrun.py` → `dryrun.json`): 44 synthetic
+  cases. **Passed.** The cases cover:
+  - every label and decision path, and both wordings of g;
+  - a spam-guard failure for Arrows alone, for Fireball alone and for both;
+  - the guard's boundaries, a spell with no landed cast, and pooling over
+    children;
+  - the validity paths: a missing or failed start check or iteration-0 check,
+    a wrong weight, missing or failed parity, a refused evaluation, and an
+    evaluation without diagnostics v3;
+  - the descriptive values on a constructed child.
+- **Runner checks** (`dryrun/runner_checks.py` → `runner_checks.json`): 36
+  checks with a scripted step (no games). **Passed.** They cover:
+  - `PS`'s refusal and parity conditions;
+  - the start, plan and weight checks, and B's flag;
+  - the iteration-0 check on regenerated collections: a different body, a
+    failed check or no report, and the retries;
+  - the diagnostics-v3 requirement;
+  - whole synthetic comparisons through the analysis.
+  `--prune-episodes` deletes the bodies the iteration-0 check needs. So
+  after each pair trains, the runner regenerates both arms' iteration-0
+  collections from the pair's initial actor. Their bodies must equal the
+  training bodies' recorded SHA-256, and then `spell-trade-check` runs on
+  them.
+- **Runner smoke: not run as planned.** The screen stopped the comparison
+  first. While the screen ran, a development smoke with a provisional
+  w = 3 (not evidence) ran `run.py` end to end in a temporary directory,
+  which was not kept: FR's r6 parent and a fresh BC parent of seed
+  20260870, with arm B of the first pair killed in iteration 1. It built the
+  BC parent, resumed the killed arm from iteration 1, passed the start and
+  plan checks for both pairs, and passed the iteration-0 check (regenerated
+  bodies equal, 4 of 4 per arm; largest return error 7e-16). All four
+  children passed parity, and the analysis rendered. `run.py`,
+  `analyze.py`, `make-config.py` and the dry runs stay in `CV`, prepared but
+  never frozen.
+
+### Dose screen result (December 15, 2026)
+
+`CV/screen/` (`run.sh` and `summarize.py` frozen in `screen/FROZEN.txt`
+before any output; the checksums held after the run). Each of the nine arms
+completed all 24 iterations. The 36 evaluations (27 screen children and the
+w = 0 reference's 9) passed their repeat and legality checks, with 0 illegal
+attempts, and every one carries diagnostics v3.
+
+**The rule:** deterministic evaluation on the baseline's development seeds
+(1,200 games a child). The smallest w qualifies whose three children make at
+least 0.2 good casts a game pooled, at least two of them individually, with
+the spam guard passing for both spells.
+
+| w | Good casts a game: pooled (r6, r7, r8) | Children at 0.2 | Arrows: troop value per landed cast (landed casts) | Fireball | Qualifies |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0.015 (0.042, 0.001, 0.003) | 0 | 3.97 (75) | no cast | no |
+| 3 | 0.0003 (0.001, 0, 0) | 0 | 4.50 (1) | no cast | no |
+| 10 | 0.001 (0, 0, 0.003) | 0 | 5.87 (4) | no cast | no |
+
+No weight qualifies, so by the approved rule the comparison stops before the
+freeze and returns to the owner. Nothing in the comparison's population (BC
+seeds 20260830–20260865, plans r66–r101) was trained. The plans and the seed
+ledger stay in `CV`.
+
+**Descriptive, chooses nothing.**
+
+The eighth comparison's arm A children on the same three parents give the
+w = 0 point. They have the same recipe, parents and plans, and their
+iteration-0 games equal the screen's. In the table, rollouts are pooled over
+r6–r8, from iteration 0 to iterations 18–23, as sampled plays per game:
+
+| w | Arrows | Fireball | Good casts | Good share of Arrows casts | Mean term |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 1.57 → 0.11 | 0.62 → 0.05 | not recorded | not recorded | — |
+| 1 | 1.57 → 0.67 | 0.62 → 0.03 | 0.125 → 0.140 | 0.07 → 0.21 | −0.078 → −0.014 |
+| 3 | 1.57 → 0.08 | 0.62 → 0.03 | 0.125 → 0.017 | 0.07 → 0.18 | −0.235 → −0.008 |
+| 10 | 1.57 → 0.10 | 0.62 → 0.01 | 0.125 → 0.022 | 0.07 → 0.22 | −0.782 → −0.022 |
+
+All twelve children in deterministic play (1,200 games each):
+
+| w | Primary score (mean of 3) | Clog share | Arrows casts a game (r6, r7, r8) | Fireball | Giant plays a game (r6, r7, r8) |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 0.876 | 0.974 | 0, 0.001, 0 | 0 | 0, 0, 0 |
+| 1 | 0.888 | 0.975 | 0.062, 0.001, 0.004 | 0 | 0, 0, 0.003 |
+| 3 | 0.893 | 0.975 | 0.001, 0, 0 | 0 | 0, 0.010, 0 |
+| 10 | 0.842 | 0.969 | 0, 0, 0.003 | 0 | 0, 0.058, 0.263 |
+
+- **At iteration 0 most casts were bad trades, so the term mostly pushed
+  spells down.** 7% of Arrows casts and 3% of Fireball casts were good, and
+  the term averaged negative at every weight. At w = 3 and w = 10, sampled
+  Arrows fell about as far as without the term (0.08 and 0.10 a game, against
+  0.11), and Fireball fell further.
+- **At w = 1 the term kept Arrows in the rollouts and made them better.**
+  Sampled Arrows held at 0.67 a game, against 0.11 without the term. The good
+  share of Arrows casts rose from 7% to 21%, and good casts per game rose a
+  little (0.125 → 0.140). Most of this was r6: its rollouts cast 92 Arrows
+  per 64 games at iteration 0 and 96 at iteration 23, and good casts rose
+  from 6 to 19.
+- **Deterministic play kept almost none of it.** The best child, r6 at
+  w = 1, cast 0.062 Arrows a game, each landed cast worth 3.97 elixir of
+  troop value, for 0.042 good casts a game: a fifth of the 0.2 the rule
+  needs. No child cast a Fireball.
+- **The spam guard never bound:** whenever casts landed, they averaged well
+  above 1.5 elixir. The sign of the term works, and the casts that remain
+  are good, but argmax play still puts the cheap troops ahead of spells.
+- Match scores against w = 0 on these three parents were +0.012 at w = 1,
+  +0.017 at w = 3 and −0.033 at w = 10 (3 parents, no interval). At w = 10,
+  r8 scored 0.744 and played Giant 0.26 times a game.
+
+**For the owner:** the design's rule says to return here. Both card-use
+treatments so far, the entropy bonus (tenth) and the value term (twelfth),
+changed the sampled rollouts more than the deterministic child's play. The
+entropy bonus came out as Arrows spam; the value term at w = 1 came out as
+the same few good casts, almost never chosen by argmax.
+
 ## Validation
+
+December 15, 2026 (implementation, pre-freeze checks and the dose screen):
+- `PYTHON=/usr/local/bin/python3 npm test` passed 329/329 on `b77830e`'s
+  tree, Node v26.13.1.
+- Run `CV`: the diagnostics-v3 reproduction of c3, the reproduction of c3,
+  the pre-screen check, the seed ledger, the analysis dry run (44 cases) and
+  the runner checks (36) passed. The dose screen found no qualifying weight.
+  Commands and outputs are in `CV/README.md`, `CV/screen/run.sh`,
+  `CV/repro/run.sh` and `CV/c3-diagnostics-v3/README.md`.
+- Not run: `npm run bot:bench` and `npm run smoke:browser`. Live Edger, the
+  benchmark path and the client did not change; the new code is
+  training-only and off by default.
 
 December 15, 2026 (design and the owner's revision): docs only. No code
 changed, nothing was trained and no games were run. The match sizing table is
