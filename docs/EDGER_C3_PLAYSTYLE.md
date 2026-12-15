@@ -131,3 +131,10 @@ most 0.18 troops per cast).
   the [stack punisher](EDGER_STACK_PUNISHER_COMPARISON.md): a training-only
   wrapper that spells the policy's troops whenever the best cast is worth at
   least its cost plus a margin, checked against live c3 before any training.
+  It reduced stacking at an unresolved match cost, and the owner closed it on
+  December 14.
+- The third design (proposed December 15, approved with the owner's changes
+  the same day) is
+  [value-based card use](EDGER_CARD_VALUE_COMPARISON.md): a training-only
+  reward that pays each spell cast's troop value minus its cost, so a good
+  cast earns reward and a spammed one loses it.
