@@ -26,10 +26,13 @@ import {
   EDGER_V2_CADENCES,
   EDGER_V2_CADENCE_REWARD_VERSION,
   EDGER_V2_POLICY_DIAGNOSTICS_SCHEMA,
+  SPELL_TRADE_SPELLS,
+  assertSpellTradeWeight,
   deriveLabelledSeeds,
   encodeCadenceEpisode,
   lcgSeedPrefix,
   runEdgerV2CadenceMatch,
+  spellTradeTerm,
 } from "./edger-v2-cadence-core.mjs";
 import { assertRewardVersion } from "./edger-reward-core.mjs";
 import { EDGER_RETIRED_V1_MODEL } from "./edger-harness-opponents.mjs";
@@ -47,6 +50,7 @@ import { edgerV2EvaluationScheduleSeeds, edgerV2ReferenceMatchSeeds } from "./ed
 import {
   EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA,
   EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V1,
+  EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V2,
   PLAYSTYLE_OPPORTUNITY_CARDS,
   PLAYSTYLE_SIDES,
   PLAYSTYLE_SPELLS,
@@ -58,7 +62,7 @@ import {
 import { TICK_RATE } from "../src/sim/config.js";
 import { DEFAULT_DECK } from "../src/sim/cards.js";
 import { CARD_STATS } from "../src/sim/stats.js";
-import { EDGER_V2_BOARD_WIDTH } from "../src/ai/v2/observation.js";
+import { EDGER_V2_BOARD_WIDTH, EDGER_V2_CARD_ACTIONS } from "../src/ai/v2/observation.js";
 import { spawnNativePython } from "./python-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -815,7 +819,7 @@ function entropyBits(keys) {
   }, 0);
 }
 
-function playstyleSideSummary(perGame, side, samples) {
+function playstyleSideSummary(perGame, side, samples, { v3 }) {
   const sum = (read) => perGame.reduce((total, game) => total + read(game.sides[side]), 0);
   return {
     hand_share: Object.fromEntries(DEFAULT_DECK.map((cardId) => [cardId, ratio(sum((s) => s.hand_samples[cardId]), samples)])),
@@ -846,6 +850,14 @@ function playstyleSideSummary(perGame, side, samples) {
         troops_killed_per_cast: ratio(total("troops_killed"), casts),
         troop_value_per_cast: ratio(total("troop_value"), casts),
         tower_damage_per_cast: ratio(total("tower_damage"), casts),
+        ...(v3
+          ? {
+              good_casts: total("good_casts"),
+              good_casts_per_game: ratio(total("good_casts"), perGame.length),
+              lethal_casts: total("lethal_casts"),
+              lethal_casts_per_game: ratio(total("lethal_casts"), perGame.length),
+            }
+          : {}),
       }];
     })),
   };
@@ -880,11 +892,11 @@ function playstyleDiversity(perGame) {
   };
 }
 
-function playstyleV2Summary(perGame) {
+function playstyleV2Summary(perGame, { v3 }) {
   const samples = perGame.reduce((total, game) => total + game.samples, 0);
   return {
     samples,
-    sides: Object.fromEntries(PLAYSTYLE_SIDES.map((side) => [side, playstyleSideSummary(perGame, side, samples)])),
+    sides: Object.fromEntries(PLAYSTYLE_SIDES.map((side) => [side, playstyleSideSummary(perGame, side, samples, { v3 })])),
     diversity: playstyleDiversity(perGame),
   };
 }
@@ -918,7 +930,20 @@ export function summarizePlaystyleDiagnostics(results) {
   }
   const counterResponses = responses.strong + responses.partial;
 
-  const giant = { plays: 0, into_affordable_strong_answer: 0, into_affordable_answer: 0, opponent_counter_credit_sum: 0 };
+  // Games of one schema only: v2 and v3 add fields, so a mixture would pool
+  // fields some games do not have.
+  const versions = [...new Set(perGame.map((game) => game.schema_version ?? EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V1))];
+  if (versions.length > 1) {
+    throw new Error(`results mix playstyle diagnostics ${versions.join(" and ")}; re-evaluate every result with this code`);
+  }
+  const version = versions[0] ?? EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA;
+  const v3 = version === EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA;
+  const isV2 = v3 || version === EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V2;
+
+  const giant = {
+    plays: 0, into_affordable_strong_answer: 0, into_affordable_answer: 0, opponent_counter_credit_sum: 0,
+    ...(v3 ? { tower_damage: 0 } : {}),
+  };
   for (const game of perGame) {
     for (const key of Object.keys(giant)) {
       giant[key] += game.giant_plays[key];
@@ -939,15 +964,10 @@ export function summarizePlaystyleDiagnostics(results) {
     }];
   }));
 
-  const v2Games = perGame.filter((game) => game.schema_version === EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA).length;
-  if (v2Games !== 0 && v2Games !== perGame.length) {
-    throw new Error("results mix playstyle diagnostics v1 and v2; re-evaluate every result with this code");
-  }
-  const isV2 = v2Games === perGame.length;
   return {
-    schema_version: isV2 ? EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA : EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V1,
+    schema_version: version,
     games: results.length,
-    ...(isV2 ? playstyleV2Summary(perGame) : { samples: null, sides: null, diversity: null }),
+    ...(isV2 ? playstyleV2Summary(perGame, { v3 }) : { samples: null, sides: null, diversity: null }),
     wasted_elixir: {
       per_game: results.length === 0 ? null : spreadOf(wasted),
       per_minute: minutes === 0 ? null : totalWasted / minutes,
@@ -966,6 +986,9 @@ export function summarizePlaystyleDiagnostics(results) {
       into_affordable_strong_answer_fraction: giant.plays === 0 ? null : giant.into_affordable_strong_answer / giant.plays,
       into_affordable_answer_fraction: giant.plays === 0 ? null : giant.into_affordable_answer / giant.plays,
       opponent_counter_credit_mean: giant.plays === 0 ? null : giant.opponent_counter_credit_sum / giant.plays,
+      ...(v3
+        ? { tower_damage: giant.tower_damage, tower_damage_per_play: giant.plays === 0 ? null : giant.tower_damage / giant.plays }
+        : {}),
     },
     checkpoints,
   };
@@ -1478,8 +1501,14 @@ export function collectionSpecs({
   // December 8 punisher, else the variant (impact-sole).
   punishMargin = null,
   punishVariant = null,
+  // Twelfth comparison: the arm's spell trade weight (null = none; a recorded
+  // weight is > 0). Each episode then records the weight and its casts.
+  spellTradeWeight = null,
 }) {
   assertRewardVersion(rewardVersion);
+  if (spellTradeWeight !== null && !(assertSpellTradeWeight(spellTradeWeight) > 0)) {
+    throw new Error("a recorded spell trade weight is > 0; weight 0 is recorded by omission");
+  }
   if (punishMargin !== null && selections) {
     throw new Error("a stack-punish collection has no snapshot league selections");
   }
@@ -1518,6 +1547,7 @@ export function collectionSpecs({
         model_sha256: modelSha256,
         reward_version: rewardVersion,
         ...(fireballAim ? { fireball_aim: true } : {}),
+        ...(spellTradeWeight !== null ? { spell_trade_weight: spellTradeWeight } : {}),
         ...(punishMargin !== null
           ? {
               punish_margin: punishMargin,
@@ -1551,6 +1581,7 @@ async function collect({
   fireballAimOut = null,
   punishMargin = null,
   punishVariant = null,
+  spellTradeWeight = null,
 }) {
   const specs = collectionSpecs({
     plan, iteration, pairsPerIteration, modelPath, modelSha256: sha256File(modelPath), cadence, outDir, rewardVersion,
@@ -1559,6 +1590,7 @@ async function collect({
     fireballAim: fireballAimOut !== null,
     punishMargin,
     punishVariant,
+    spellTradeWeight,
   });
   const started = Date.now();
   const results = await runCadenceSpecs(specs, { workers, onResult: progress(`collect it${iteration} ${cadence}`) });
@@ -1615,6 +1647,15 @@ async function collect({
             punisher_illegal_attempts: result.stats.punisher.illegal_attempts,
           }
         : {}),
+      ...(result.spell_trade
+        ? {
+            spell_trade: {
+              term_sum: result.spell_trade.term_sum,
+              ...Object.fromEntries(["casts", "landed", "good"].map((key) => [key, Object.fromEntries(
+                SPELL_TRADE_SPELLS.map((spellId) => [spellId, result.spell_trade.by_spell[spellId][key]]))])),
+            },
+          }
+        : {}),
     })),
     ...(snapshotLeague
       ? {
@@ -1629,6 +1670,9 @@ async function collect({
       : {}),
     ...(punishMargin !== null ? { opponent_mix: STACK_PUNISH_MIX, punish_margin: punishMargin } : {}),
     ...(punishVariant !== null ? { punish_variant: punishVariant } : {}),
+    ...(spellTradeWeight !== null
+      ? { spell_trade_weight: spellTradeWeight, spell_trade_summary: summarizeSpellTrade(results) }
+      : {}),
   };
   writeJson(out, collection);
   if (fireballAimOut !== null) {
@@ -1636,6 +1680,63 @@ async function collect({
     writeJson(fireballAimOut, fireballAimReport(results, { iteration, modelSha256: collection.model_sha256 }));
   }
   return collection;
+}
+
+// Twelfth comparison: the CLI's --spell-trade-weight. Absent or 0 is null
+// (nothing recorded, today's collections exactly); otherwise the weight.
+export function spellTradeWeightRecord(value) {
+  if (value === undefined) {
+    return null;
+  }
+  if (value === true || Array.isArray(value)) {
+    throw new Error("--spell-trade-weight needs one value");
+  }
+  const weight = Number(value);
+  if (String(value).trim() === "" || !Number.isFinite(weight) || weight < 0) {
+    throw new Error("--spell-trade-weight must be a non-negative number");
+  }
+  return weight === 0 ? null : weight;
+}
+
+// The spell trade term over sampled games, per spell: casts, landed casts,
+// good casts (landed, troop value >= cost) and the term. Descriptive; the
+// pre-screen check reads it from iteration-0 collections.
+export function summarizeSpellTrade(results) {
+  if (results.length === 0 || results.some((result) => !result.spell_trade)) {
+    throw new Error("every result needs a spell trade record");
+  }
+  const weights = new Set(results.map((result) => result.spell_trade.weight));
+  if (weights.size !== 1) {
+    throw new Error("results mix spell trade weights");
+  }
+  const games = results.length;
+  const bySpell = Object.fromEntries(SPELL_TRADE_SPELLS.map((spellId) => {
+    const total = (key) => results.reduce((sum, result) => sum + result.spell_trade.by_spell[spellId][key], 0);
+    const casts = total("casts");
+    const landed = total("landed");
+    return [spellId, {
+      casts,
+      casts_per_game: casts / games,
+      landed,
+      good: total("good"),
+      good_per_game: total("good") / games,
+      good_share_of_casts: casts === 0 ? null : total("good") / casts,
+      troop_value_per_landed_cast: landed === 0 ? null : total("troop_value") / landed,
+      tower_damage_per_landed_cast: landed === 0 ? null : total("tower_damage") / landed,
+      term_sum: total("term"),
+      term_per_game: total("term") / games,
+    }];
+  }));
+  const termSum = results.reduce((sum, result) => sum + result.spell_trade.term_sum, 0);
+  return {
+    weight: [...weights][0],
+    games,
+    term_sum: termSum,
+    term_per_game: termSum / games,
+    casts_per_game: SPELL_TRADE_SPELLS.reduce((sum, spellId) => sum + bySpell[spellId].casts, 0) / games,
+    good_per_game: SPELL_TRADE_SPELLS.reduce((sum, spellId) => sum + bySpell[spellId].good, 0) / games,
+    by_spell: bySpell,
+  };
 }
 
 export const FIREBALL_AIM_SCHEMA = "edger_v2_fireball_aim_v1";
@@ -1686,6 +1787,7 @@ async function commandCollect(args) {
     workers: Number(args.workers ?? 7),
     out: required(args, "out"),
     rewardVersion: assertRewardVersion(String(args.reward ?? EDGER_V2_CADENCE_REWARD_VERSION)),
+    spellTradeWeight: spellTradeWeightRecord(args["spell-trade-weight"]),
   });
 }
 
@@ -1904,6 +2006,8 @@ async function commandTrainArm(args) {
     throw new Error(`--loss-mode ${lossMode} has no actor loss to add a card entropy bonus to`);
   }
   const fireballAimDiagnostics = args["fireball-aim-diagnostics"] === true;
+  // Twelfth comparison: the spell trade weight (null = none), fixed per arm.
+  const spellTradeWeight = spellTradeWeightRecord(args["spell-trade-weight"]);
   // Episodes may live outside the work directory (e.g. off a synced or nearly
   // full volume); pruning deletes bodies after a successful update and keeps
   // the headers, whose body checksums pin what the learner consumed.
@@ -1979,6 +2083,7 @@ async function commandTrainArm(args) {
       : {}),
     ...(punishMargin !== null ? { opponent_mix: opponentMix, punish_margin: punishMargin } : {}),
     ...(punishVariant !== null ? { punish_variant: punishVariant } : {}),
+    ...(spellTradeWeight !== null ? { spell_trade_weight: spellTradeWeight } : {}),
     started_at: new Date().toISOString(),
     iterations: [],
     stop_reason: null,
@@ -2011,6 +2116,9 @@ async function commandTrainArm(args) {
     }
     if ((previous.card_entropy_bonus ?? 0) !== status.card_entropy_bonus) {
       throw new Error("cannot resume: the card entropy bonus differs from the interrupted run");
+    }
+    if ((previous.spell_trade_weight ?? null) !== spellTradeWeight) {
+      throw new Error("cannot resume: the spell trade weight differs from the interrupted run");
     }
     status.iterations = previous.iterations.filter((record) => record.iteration < firstIteration);
     status.resumed_at_iteration = firstIteration;
@@ -2058,6 +2166,7 @@ async function commandTrainArm(args) {
       fireballAimOut: fireballAimDiagnostics ? path.join(iterationDir, "fireball-aim.json") : null,
       punishMargin,
       punishVariant,
+      spellTradeWeight,
     });
     const record = {
       iteration,
@@ -2085,6 +2194,16 @@ async function commandTrainArm(args) {
         status.iterations.push(record);
         break;
       }
+    }
+    if (spellTradeWeight !== null) {
+      const trade = collection.spell_trade_summary;
+      record.spell_trade = {
+        term_per_game: trade.term_per_game,
+        casts_per_game: trade.casts_per_game,
+        good_per_game: trade.good_per_game,
+        casts: Object.fromEntries(SPELL_TRADE_SPELLS.map((spellId) => [spellId, trade.by_spell[spellId].casts])),
+        good: Object.fromEntries(SPELL_TRADE_SPELLS.map((spellId) => [spellId, trade.by_spell[spellId].good])),
+      };
     }
     if (punishMargin !== null) {
       record.punisher_casts = Object.fromEntries(STACK_PUNISHER_SPELLS.map((spellId) =>
@@ -2318,6 +2437,10 @@ export function convertCadenceCollection({ collectionPath, headersDir = null, st
   if (collection.opponent_mix || collection.episodes.some((episode) => episode.opponent_model_sha256)) {
     throw new Error(`${collectionPath} holds snapshot league games; convert-collection does not support them`);
   }
+  // The production derivation knows no spell trade term.
+  if ("spell_trade_weight" in collection) {
+    throw new Error(`${collectionPath} holds spell trade rewards; convert-collection does not support them`);
+  }
   // The production derivation computes reward v1 only.
   const collectionReward = collection.reward_version ?? EDGER_V2_CADENCE_REWARD_VERSION;
   if (collectionReward !== EDGER_V2_CADENCE_REWARD_VERSION) {
@@ -2496,6 +2619,206 @@ async function commandSummarize(args) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Spell trade iteration-0 check (twelfth comparison)
+
+const EPISODE_ARRAY_TYPES = Object.freeze({ Int32Array, Int16Array, Uint16Array, Uint8Array, Float32Array, Float64Array });
+export const SPELL_TRADE_CHECK_SCHEMA = "edger_v2_spell_trade_iteration_zero_check_v1";
+export const SPELL_TRADE_CHECK_TOLERANCE = 1e-9;
+const SPELL_TRADE_HEADER_KEYS = new Set(["body_sha256", "spell_trade_weight", "spell_trade"]);
+const SPELL_TRADE_EPISODE_KEYS = ["seed", "candidate_actor", "opponent", "rows", "play_rows", "tick", "candidate_point",
+  "successful_deployments", "action_stream_hash", "final_state_hash"];
+
+// A cadence episode (encodeCadenceEpisode): its header, and each array as its
+// raw bytes and typed values. The body must match the header's checksum.
+export function readCadenceEpisode(headerPath) {
+  const header = JSON.parse(fs.readFileSync(headerPath, "utf8"));
+  const bodyPath = headerPath.replace(/\.json$/, ".bin");
+  if (!fs.existsSync(bodyPath)) {
+    throw new Error(`${bodyPath} is missing; the check needs unpruned episode bodies`);
+  }
+  const body = fs.readFileSync(bodyPath);
+  if (createHash("sha256").update(body).digest("hex") !== header.body_sha256) {
+    throw new Error(`${bodyPath} does not match its header's checksum`);
+  }
+  const arrays = {};
+  for (const [name, spec] of Object.entries(header.arrays)) {
+    const ArrayType = EPISODE_ARRAY_TYPES[spec.dtype];
+    if (!ArrayType) {
+      throw new Error(`${headerPath}: unknown array type ${spec.dtype}`);
+    }
+    const bytes = body.subarray(spec.offset, spec.offset + spec.length * ArrayType.BYTES_PER_ELEMENT);
+    const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    arrays[name] = { bytes, values: new ArrayType(copy) };
+  }
+  return { header, arrays };
+}
+
+// The change a treatment's terms make to each row's discounted return:
+// dG_j = tau_j + gamma^interval_j * dG_(j+1), with dG = 0 after the last row.
+// A row's interval runs to the next row's tick, the last row's to the match's
+// last tick + 1, and is at least 1 tick (assignDecisionRewards).
+export function spellTradeReturnChanges({ terms, ticks, resultTick, perTickGamma }) {
+  const changes = new Array(terms.length).fill(0);
+  let next = 0;
+  let nextTick = resultTick + 1;
+  for (let index = terms.length - 1; index >= 0; index -= 1) {
+    next = terms[index] + perTickGamma ** Math.max(1, nextTick - ticks[index]) * next;
+    changes[index] = next;
+    nextTick = ticks[index];
+  }
+  return changes;
+}
+
+// The design's built-in check on iteration 0 (owner-corrected December 15,
+// 2026): arm B's games equal arm A's; B's collection equals A's in every field
+// but rewards and discounted returns; B's reward is A's plus the term on each
+// row that casts a spell and A's elsewhere; B's return is A's plus dG on every
+// row (spellTradeReturnChanges), so earlier rows carry later terms. Rewards
+// and returns are compared to SPELL_TRADE_CHECK_TOLERANCE; everything else
+// byte for byte.
+export function spellTradeIterationZeroCheck({ control, treatment, tolerance = SPELL_TRADE_CHECK_TOLERANCE }) {
+  const a = JSON.parse(fs.readFileSync(control, "utf8"));
+  const b = JSON.parse(fs.readFileSync(treatment, "utf8"));
+  const problems = [];
+  const problem = (message) => {
+    problems.push(message);
+  };
+  const weight = b.spell_trade_weight;
+  const weighted = typeof weight === "number" && weight > 0 && !("spell_trade_weight" in a);
+  if ("spell_trade_weight" in a) {
+    problem("the control collection records a spell trade weight");
+  }
+  if (!(typeof weight === "number" && weight > 0)) {
+    problem("the treatment collection records no spell trade weight > 0");
+  }
+  for (const key of ["schema_version", "iteration", "cadence", "reward_version", "action_space_version", "model_sha256",
+    "sampling_temperature", "rows", "play_rows", "environment_ticks"]) {
+    if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) {
+      problem(`collections differ in ${key}`);
+    }
+  }
+  const byId = (collection) => new Map(collection.episodes.map((episode) => [episode.episode_id, episode]));
+  const left = byId(a);
+  const right = byId(b);
+  if (left.size !== right.size || [...left.keys()].some((id) => !right.has(id))) {
+    problem("collections hold different episodes");
+  }
+  const totals = {
+    episodes: 0, rows: 0, cast_rows: 0, landed_casts: 0, good_casts: 0,
+    earlier_rows_with_later_terms: 0, max_reward_error: 0, max_return_error: 0, term_sum: 0,
+  };
+  for (const [id, episodeA] of left) {
+    const episodeB = right.get(id);
+    if (!episodeB) {
+      continue;
+    }
+    totals.episodes += 1;
+    for (const key of SPELL_TRADE_EPISODE_KEYS) {
+      if (JSON.stringify(episodeA[key]) !== JSON.stringify(episodeB[key])) {
+        problem(`${id}: episodes differ in ${key}`);
+      }
+    }
+    const readA = readCadenceEpisode(episodeA.header);
+    const readB = readCadenceEpisode(episodeB.header);
+    const headerKeys = new Set([...Object.keys(readA.header), ...Object.keys(readB.header)]);
+    for (const key of headerKeys) {
+      if (!SPELL_TRADE_HEADER_KEYS.has(key) && JSON.stringify(readA.header[key]) !== JSON.stringify(readB.header[key])) {
+        problem(`${id}: headers differ in ${key}`);
+      }
+    }
+    for (const name of Object.keys(readA.arrays)) {
+      if (name !== "reward" && name !== "discounted_return" && !readA.arrays[name].bytes.equals(readB.arrays[name].bytes)) {
+        problem(`${id}: bodies differ in ${name}`);
+      }
+    }
+    if (!weighted) {
+      continue;
+    }
+    if ("spell_trade_weight" in readA.header || readB.header.spell_trade_weight !== weight || !readB.header.spell_trade) {
+      problem(`${id}: the episode headers do not record the collections' spell trade weights`);
+      continue;
+    }
+    const rows = readA.header.rows;
+    const cardIndex = readA.arrays.card_index.values;
+    const terms = new Array(rows).fill(0);
+    const casts = readB.header.spell_trade.casts;
+    const spellRows = [];
+    for (let index = 0; index < rows; index += 1) {
+      if (SPELL_TRADE_SPELLS.includes(EDGER_V2_CARD_ACTIONS[cardIndex[index]])) {
+        spellRows.push(index);
+      }
+    }
+    if (JSON.stringify(casts.map((cast) => cast.row_index)) !== JSON.stringify(spellRows)) {
+      problem(`${id}: the recorded casts are not the rows that cast a spell`);
+    }
+    for (const cast of casts) {
+      if (EDGER_V2_CARD_ACTIONS[cardIndex[cast.row_index]] !== cast.card_id ||
+          cast.term !== spellTradeTerm(weight, cast.landed ? cast.troop_value : 0, cast.card_id)) {
+        problem(`${id}: cast at row ${cast.row_index} does not carry its term`);
+      }
+      terms[cast.row_index] = cast.term;
+      totals.cast_rows += 1;
+      totals.landed_casts += cast.landed ? 1 : 0;
+      totals.good_casts += cast.landed && cast.troop_value >= CARD_STATS[cast.card_id].cost ? 1 : 0;
+      totals.term_sum += cast.term;
+    }
+    const changes = spellTradeReturnChanges({
+      terms,
+      ticks: readA.arrays.tick.values,
+      resultTick: readA.header.result.tick,
+      perTickGamma: readA.header.per_tick_gamma,
+    });
+    const rewardA = readA.arrays.reward.values;
+    const rewardB = readB.arrays.reward.values;
+    const returnA = readA.arrays.discounted_return.values;
+    const returnB = readB.arrays.discounted_return.values;
+    for (let index = 0; index < rows; index += 1) {
+      totals.max_reward_error = Math.max(totals.max_reward_error, Math.abs(rewardB[index] - (rewardA[index] + terms[index])));
+      totals.max_return_error = Math.max(totals.max_return_error, Math.abs(returnB[index] - (returnA[index] + changes[index])));
+      if (terms[index] === 0 && changes[index] !== 0) {
+        totals.earlier_rows_with_later_terms += 1;
+      }
+      if (terms[index] === 0 && rewardB[index] !== rewardA[index]) {
+        problem(`${id}: row ${index} casts no spell, but its reward changed`);
+      }
+    }
+    totals.rows += rows;
+  }
+  if (!(totals.max_reward_error <= tolerance)) {
+    problem(`rewards differ from control + term by up to ${totals.max_reward_error}`);
+  }
+  if (!(totals.max_return_error <= tolerance)) {
+    problem(`returns differ from control + discounted terms by up to ${totals.max_return_error}`);
+  }
+  return {
+    schema_version: SPELL_TRADE_CHECK_SCHEMA,
+    control: path.resolve(control),
+    control_sha256: sha256File(control),
+    treatment: path.resolve(treatment),
+    treatment_sha256: sha256File(treatment),
+    spell_trade_weight: weight ?? null,
+    tolerance,
+    ...totals,
+    problems: problems.slice(0, 50),
+    problem_count: problems.length,
+    passed: problems.length === 0,
+  };
+}
+
+async function commandSpellTradeCheck(args) {
+  const report = spellTradeIterationZeroCheck({ control: required(args, "control"), treatment: required(args, "treatment") });
+  if (args.out) {
+    writeJson(args.out, report);
+  }
+  console.log(JSON.stringify({ passed: report.passed, episodes: report.episodes, cast_rows: report.cast_rows,
+    earlier_rows_with_later_terms: report.earlier_rows_with_later_terms, max_reward_error: report.max_reward_error,
+    max_return_error: report.max_return_error, problems: report.problems.slice(0, 5) }));
+  if (!report.passed) {
+    process.exitCode = 1;
+  }
+}
+
 const COMMANDS = {
   seeds: commandSeeds,
   "replicate-seeds": commandReplicateSeeds,
@@ -2508,6 +2831,7 @@ const COMMANDS = {
   summarize: commandSummarize,
   diagnostics: commandDiagnostics,
   "convert-collection": commandConvertCollection,
+  "spell-trade-check": commandSpellTradeCheck,
 };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

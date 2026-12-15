@@ -119,6 +119,8 @@ export function runCadenceSpec(spec) {
     probeStride: spec.kind === "probe" ? spec.probe_stride : 0,
     rewardVersion: spec.reward_version ?? EDGER_V2_CADENCE_REWARD_VERSION,
     recordFireballAim: spec.kind === "collect" && spec.fireball_aim === true,
+    // Twelfth comparison: the spell trade weight of a collect spec, if any.
+    spellTradeWeight: spec.kind === "collect" ? spec.spell_trade_weight ?? 0 : 0,
   });
   const { rows, probes, ...summary } = match;
   const output = {
@@ -151,6 +153,11 @@ export function runCadenceSpec(spec) {
               punish_margin: spec.punish_margin,
               ...(spec.punish_variant !== undefined ? { punish_variant: spec.punish_variant } : {}),
             }
+          : {}),
+        // Spell trade games record the weight and every cast's term; every
+        // other header is unchanged.
+        ...(spec.spell_trade_weight !== undefined
+          ? { spell_trade_weight: spec.spell_trade_weight, spell_trade: match.spell_trade }
           : {}),
         cadence: spec.cadence,
         mode: "sample",

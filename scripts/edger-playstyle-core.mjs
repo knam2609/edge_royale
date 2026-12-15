@@ -67,6 +67,16 @@
 // - Plays (candidate only): every card_played event as [tick, card, x, y] in
 //   the canonical frame of the v2 observation (blue's coordinates mirrored
 //   through the board centre), for the pooled diversity summary.
+//
+// Schema edger_v2_playstyle_diagnostics_v3, defined on December 15, 2026, for
+// the value-based card-use comparison (docs/EDGER_CARD_VALUE_COMPARISON.md).
+// It keeps every v2 field and adds:
+// - Spell casts, per side and spell: good_casts, the landed casts whose troop
+//   value is at least the spell's cost, and lethal_casts, the landed casts
+//   that destroy a living tower.
+// - Giant plays (candidate only): tower_damage, the damage the candidate's
+//   Giants' own attacks deal to towers, min(hp, attack damage) per attack, in
+//   the engine's order within a step (spell impacts, then combat events).
 
 import { DEFAULT_DECK } from "../src/sim/cards.js";
 import { ELIXIR_REGEN_TICKS, TICK_RATE, getMatchPhase } from "../src/sim/config.js";
@@ -80,7 +90,8 @@ import {
 } from "./edger-reward-core.mjs";
 
 export const EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V1 = "edger_v2_playstyle_diagnostics_v1";
-export const EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA = "edger_v2_playstyle_diagnostics_v2";
+export const EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA_V2 = "edger_v2_playstyle_diagnostics_v2";
+export const EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA = "edger_v2_playstyle_diagnostics_v3";
 export const PLAYSTYLE_RESPONSE_WINDOW_TICKS = 5 * TICK_RATE;
 export const PLAYSTYLE_SAMPLE_TICKS = TICK_RATE;
 export const PLAYSTYLE_OPPORTUNITY_WINDOW_TICKS = 5 * TICK_RATE;
@@ -128,6 +139,8 @@ export function emptySideStats() {
       troops_killed: 0,
       troop_value: 0,
       tower_damage: 0,
+      good_casts: 0,
+      lethal_casts: 0,
     }])),
   };
 }
@@ -149,6 +162,7 @@ export function emptyPlaystyleStats() {
       into_affordable_strong_answer: 0,
       into_affordable_answer: 0,
       opponent_counter_credit_sum: 0,
+      tower_damage: 0,
     },
     checkpoints: { "60s": null, "120s": null },
     samples: 0,
@@ -167,8 +181,8 @@ function emptyWindows() {
 
 // `onSpellImpact(event, impact)`, if given, sees every spell_impact with the
 // same per-cast counts the side's totals receive (troops_hit, troops_killed,
-// troop_value, tower_damage). The stack punisher uses it to attribute its own
-// casts; it changes no statistic.
+// troop_value, tower_damage, towers_destroyed). The stack punisher and the
+// spell trade term use it to attribute casts; it changes no statistic.
 export function createPlaystyleTracker(candidateActor, { onSpellImpact = null } = {}) {
   return {
     onSpellImpact,
@@ -363,7 +377,7 @@ function recordSpellImpact(tracker, event, entitiesById) {
   const side = event.actor === tracker.candidate ? "candidate" : "opponent";
   const spell = CARD_STATS[event.source_spell];
   const counts = tracker.stats.sides[side].casts[event.source_spell];
-  const impact = { troops_hit: 0, troops_killed: 0, troop_value: 0, tower_damage: 0 };
+  const impact = { troops_hit: 0, troops_killed: 0, troop_value: 0, tower_damage: 0, towers_destroyed: 0 };
   counts.casts += 1;
   for (const entityId of event.impacted_entity_ids) {
     const entity = entitiesById.get(entityId);
@@ -375,6 +389,7 @@ function recordSpellImpact(tracker, event, entitiesById) {
       const damage = Math.min(hp, spell.tower_damage);
       counts.tower_damage += damage;
       impact.tower_damage += damage;
+      impact.towers_destroyed += damage === hp ? 1 : 0;
       tracker.hpBeforeStep.set(entityId, Math.max(0, hp - spell.tower_damage));
     } else {
       const killed = hp <= spell.troop_damage ? 1 : 0;
@@ -388,7 +403,28 @@ function recordSpellImpact(tracker, event, entitiesById) {
       tracker.hpBeforeStep.set(entityId, Math.max(0, hp - spell.troop_damage));
     }
   }
+  counts.good_casts += impact.troop_value >= spell.cost ? 1 : 0;
+  counts.lethal_casts += impact.towers_destroyed > 0 ? 1 : 0;
   tracker.onSpellImpact?.(event, impact);
+}
+
+// The step's attacks on towers, after its spell impacts: each removes
+// min(hp, damage). The candidate's Giants' share is their tower damage.
+function recordTowerAttacks(tracker, attacks) {
+  for (const attack of attacks) {
+    if (attack.target_card_id !== "tower") {
+      continue;
+    }
+    const hp = tracker.hpBeforeStep.get(attack.target_id);
+    if (hp === undefined) {
+      throw new Error(`playstyle diagnostics saw an attack on tower ${attack.target_id} it did not track`);
+    }
+    const damage = Math.min(hp, attack.damage);
+    tracker.hpBeforeStep.set(attack.target_id, hp - damage);
+    if (attack.attacker_card_id === "giant" && attack.attacker_team === tracker.candidate) {
+      tracker.stats.giant_plays.tower_damage += damage;
+    }
+  }
 }
 
 function canonicalPlay(tracker, event) {
@@ -501,6 +537,7 @@ export function playstyleAfterStep(tracker, engine) {
       });
     }
   }
+  recordTowerAttacks(tracker, state.recent_combat_events ?? []);
   tracker.giantContext = null;
   tracker.open = tracker.open.filter((threat) => {
     if (state.tick < threat.tick + PLAYSTYLE_RESPONSE_WINDOW_TICKS) {

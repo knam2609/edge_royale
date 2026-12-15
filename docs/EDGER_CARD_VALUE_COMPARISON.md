@@ -162,10 +162,11 @@ the match ends has V = 0, so it earns −w × cost / 75.
 - **Returns:** the discounted returns are computed from the new rewards by the
   existing recursion, so a term reaches the cast's own return and, discounted,
   the return of every earlier row of the same game. Row j's return gains
-  ΔG_j = τ_j + γ^(interval_ticks_j) × ΔG_(j+1), with τ_j = 0 on rows that cast
-  no spell and ΔG = 0 after the last row; γ is the per-tick gamma and
-  interval_ticks the row's recorded interval. Later rows' returns are
-  unchanged.
+  ΔG_j = τ_j + γ^(interval_j) × ΔG_(j+1), with τ_j = 0 on rows that cast
+  no spell and ΔG = 0 after the last row; γ is the per-tick gamma (0.9997)
+  and interval_j the row's interval in `assignDecisionRewards`: max(1, the
+  next row's tick − its tick), and for the last row the match's last tick
+  + 1 − its tick. Later rows' returns are unchanged.
 - **What it leaves alone:** the opponent's spells, troop plays, PASS, the
   policy's inputs and every game. The policy already sees the most enemy
   troops each spell can reach (v4 globals 102–103) and the board.
@@ -251,8 +252,8 @@ the match ends has V = 0, so it earns −w × cost / 75.
 - **Playstyle diagnostics v3** (new, descriptive): v2's fields plus, per side
   and spell, the landed casts whose troop value is at least the spell's cost,
   the lethal casts, and per Giant play the tower damage its own attacks deal
-  (the engine's attack events name the attacker's card). Computing them
-  changes no game.
+  (the engine's per-step combat events, `recent_combat_events`, name the
+  attacker's card). Computing them changes no game.
 - **Runner:** `PS`'s `run.py` with its December 12 fixes (a repeatability or
   legality refusal is never retried; parity counts only an explicit report),
   with arm B's flags changed and the punisher evaluation removed.

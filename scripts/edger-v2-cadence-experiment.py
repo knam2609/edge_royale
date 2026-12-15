@@ -66,6 +66,11 @@ CRITIC_LOSS_MODES = ("critic_only", "critic_head")
 STACK_PUNISH_MIX = "stack-punish"
 STACK_PUNISH_KEYS = ("opponent_mix", "punish_margin", "punish_variant")
 STACK_PUNISH_VARIANTS = ("impact-sole",)
+# Twelfth comparison: a collection whose rewards carry the spell trade term
+# (scripts/edger-v2-cadence-core.mjs) records its weight, as does each of its
+# episode headers; the learner records it in every checkpoint of the arm. A
+# weight of 0 is recorded by omission.
+SPELL_TRADE_KEY = "spell_trade_weight"
 # Parameters a critic_head update may change; every other one is the actor's.
 CRITIC_HEAD_MODULES = ("value_head", "value_stratum_embedding")
 # Training reward potentials (scripts/edger-reward-core.mjs). Every episode in
@@ -834,6 +839,20 @@ def stack_punish_settings(collection: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
+def spell_trade_settings(collection: dict[str, Any]) -> dict[str, Any]:
+    """The spell trade weight a collection records, or {} for none.
+
+    A collection without the term adds nothing to the checkpoint, so those
+    arms write the same checkpoints as before.
+    """
+    if SPELL_TRADE_KEY not in collection:
+        return {}
+    weight = collection[SPELL_TRADE_KEY]
+    if not (isinstance(weight, (int, float)) and not isinstance(weight, bool) and math.isfinite(weight) and weight > 0):
+        raise ValueError(f"invalid spell trade weight {weight!r}")
+    return {SPELL_TRADE_KEY: weight}
+
+
 def run_train_iteration(args: argparse.Namespace) -> None:
     if args.delay_mode not in DELAY_MODES:
         raise ValueError(f"--delay-mode must be one of {DELAY_MODES}")
@@ -895,6 +914,9 @@ def run_train_iteration(args: argparse.Namespace) -> None:
     opponent_mix = stack_punish_settings(collection)
     if optimizer_restored and {key: checkpoint[key] for key in STACK_PUNISH_KEYS if key in checkpoint} != opponent_mix:
         raise ValueError("opponent mix, punish margin or punish variant changed within an arm")
+    spell_trade = spell_trade_settings(collection)
+    if optimizer_restored and checkpoint.get(SPELL_TRADE_KEY) != spell_trade.get(SPELL_TRADE_KEY):
+        raise ValueError("spell trade weight changed within an arm")
     episode_paths = [Path(item["header"]) for item in sorted(collection["episodes"], key=lambda item: item["match_index"])]
 
     updates = []
@@ -912,6 +934,11 @@ def run_train_iteration(args: argparse.Namespace) -> None:
             )
         if episode["header"].get("action_space_version", training.ACTION_SCHEMA) != action_space:
             raise ValueError(f"episode {path} and checkpoint action spaces differ")
+        if episode["header"].get(SPELL_TRADE_KEY) != spell_trade.get(SPELL_TRADE_KEY):
+            raise ValueError(
+                f"episode {path} spell trade weight {episode['header'].get(SPELL_TRADE_KEY)!r} "
+                f"is not the collection's {spell_trade.get(SPELL_TRADE_KEY)!r}"
+            )
         stratum = episode_stratum(episode["header"], vocab)
         update = train_cadence_episode(
             model,
@@ -991,6 +1018,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         "opportunity_card_weight_classes": opportunity_card_weight_classes,
         "card_entropy_bonus": card_entropy_bonus,
         **opponent_mix,
+        **spell_trade,
         "optimizer_restored": optimizer_restored,
         "budget": {
             "episodes": len(updates),
@@ -1124,6 +1152,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         "opportunity_card_weight_classes": opportunity_card_weight_classes,
         "card_entropy_bonus": card_entropy_bonus,
         **opponent_mix,
+        **spell_trade,
         "warm_start": warm_start,
         "iteration": args.iteration,
         "seed": args.seed,
@@ -1192,6 +1221,9 @@ CANDIDATE_RECIPE = {
     # Tenth comparison: a run trained with a card entropy bonus is not the
     # measured recipe. Runs from before the flag recorded none, which is 0.
     "card_entropy_bonus": 0,
+    # Twelfth comparison: a run trained with the spell trade term is not the
+    # measured recipe. Runs from before the flag recorded none, which is 0.
+    "spell_trade_weight": 0,
     "warm_start": False,
     "opponent_mix": "plan",
     "iterations": 24,
@@ -1330,6 +1362,7 @@ def lineage_problems(
         "opportunity_card_weight": status.get("opportunity_card_weight"),
         "opportunity_card_weight_classes": status.get("opportunity_card_weight_classes"),
         "card_entropy_bonus": status.get("card_entropy_bonus", 0),
+        "spell_trade_weight": status.get("spell_trade_weight", 0),
         "warm_start": "initial_checkpoint" in status,
         "opponent_mix": status.get("opponent_mix", "plan"),
         "iterations": status.get("iterations_planned"),
@@ -1369,7 +1402,8 @@ def lineage_problems(
                and collection.get("reward_version") == recipe["reward_version"]
                and collection.get("action_space_version") == recipe["action_space_version"]
                and collection.get("model_sha256") == previous_model
-               and "snapshot_league" not in collection and "opponent_mix" not in collection,
+               and "snapshot_league" not in collection and "opponent_mix" not in collection
+               and SPELL_TRADE_KEY not in collection,
                f"{label}: the collection is not a plan rollout of the previous model")
         episodes = collection.get("episodes", [])
         played = sorted((int(episode["episode_id"].split("-pair")[1].split("-")[0]), episode["candidate_actor"],
@@ -1390,6 +1424,7 @@ def lineage_problems(
                and checkpoint.get("card_kl_coefficient") == recipe["card_kl_coefficient"]
                and checkpoint.get("opportunity_card_weight") == recipe["opportunity_card_weight"]
                and checkpoint.get("card_entropy_bonus", 0) == recipe["card_entropy_bonus"]
+               and checkpoint.get(SPELL_TRADE_KEY, 0) == recipe["spell_trade_weight"]
                and checkpoint.get("opponent_mix", "plan") == recipe["opponent_mix"]
                and not checkpoint.get("warm_start")
                and checkpoint.get("seed") == recipe["torch_seed"]

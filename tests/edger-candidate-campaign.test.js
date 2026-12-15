@@ -283,9 +283,11 @@ stopped = {**entry, "run": "c3", "work_dir": str(work / "c3")}
 # c5 recorded a card entropy bonus (tenth comparison): not the measured recipe.
 # c6 predates the flag: its status has no card_entropy_bonus, which counts as 0.
 # c7 trained against stack punishers (eleventh comparison): not the measured recipe.
+# c8 trained with the spell trade term (twelfth comparison): not the measured recipe.
 for name, edit in (("c5", lambda status: {**status, "card_entropy_bonus": 0.03}),
                    ("c6", lambda status: {key: value for key, value in status.items() if key != "card_entropy_bonus"}),
-                   ("c7", lambda status: {**status, "opponent_mix": "stack-punish", "punish_margin": 1})):
+                   ("c7", lambda status: {**status, "opponent_mix": "stack-punish", "punish_margin": 1}),
+                   ("c8", lambda status: {**status, "spell_trade_weight": 3})):
     shutil.copytree(work / "c1", work / name)
     status = json.loads((work / name / "arm-status.json").read_text())
     (work / name / "arm-status.json").write_text(json.dumps(edit(status)))
@@ -315,7 +317,7 @@ out["wrong_bc_seed"] = cadence.lineage_problems({**entry, "bc_seed": 99}, manife
 out["wrong_dataset"] = cadence.lineage_problems(entry, manifest["runs"][0]["lineage"],
     git_commit=manifest["git_commit"], bc_dataset_sha256="e" * 64, recipe=recipe)
 out["recorded_bonus"] = json.loads((work / "c1" / "arm-status.json").read_text()).get("card_entropy_bonus")
-for name in ("c5", "c6", "c7"):
+for name in ("c5", "c6", "c7", "c8"):
     out[f"{name}_problems"] = cadence.lineage_problems({**entry, "work_dir": str(work / name)},
         manifest["runs"][0]["lineage"], git_commit=manifest["git_commit"], bc_dataset_sha256=dataset, recipe=recipe)
 manifest_sha = cadence.training.sha256_file(work / "manifest.json")
@@ -416,6 +418,7 @@ test("only the selected run, with its whole lineage verified, is exported as a c
     assert.deepEqual(out.c5_problems, ["arm setting card_entropy_bonus is 0.03, not 0"]);
     assert.deepEqual(out.c6_problems, []);
     assert.deepEqual(out.c7_problems, ["arm setting opponent_mix is 'stack-punish', not 'plan'"]);
+    assert.deepEqual(out.c8_problems, ["arm setting spell_trade_weight is 3, not 0"]);
     assert.match(out.unselected, /LineageError: run c1 was not selected \(selected: c2\)/);
     assert.match(out.invalid_run, /LineageError: run c2 failed its lineage check/);
     assert.match(out.other_manifest, /LineageError: the selection was made on another manifest/);

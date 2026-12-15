@@ -840,6 +840,89 @@ class CadenceLearnerTests(unittest.TestCase):
                     metrics_out=str(root / "sole1.json"))))
                 self.assertEqual(torch.load(root / "sole1.pt", weights_only=False)["punish_variant"], "impact-sole")
 
+    def test_the_spell_trade_weight_is_recorded_and_fixed_for_an_arm(self) -> None:
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        def episodes_with(weight: float | None) -> dict:
+            built = {f"ep{index}": self._card_choice_episode(130 + index)[0] for index in range(2)}
+            for episode_id, episode in built.items():
+                header = {**episode["header"], "episode_id": episode_id}
+                if weight is not None:
+                    header["spell_trade_weight"] = weight
+                episode["header"] = header
+            return built
+
+        sets = {"none": episodes_with(None), "w10": episodes_with(10), "w3": episodes_with(3)}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = seeded_policy()
+            training.save_checkpoint(root / "parent.pt", training.checkpoint_payload(
+                model=model, optimizer=torch.optim.Adam(model.parameters(), lr=1e-3), phase="bc", seed=7,
+                manifest_hash="test", dataset_checksum="test", parent_checkpoint=None, vocab=VOCAB, metrics={},
+            ))
+
+            def collection(name: str, episode_set: str, **fields: object) -> str:
+                path = root / f"collection-{name}.json"
+                path.write_text(json.dumps({"episodes": [
+                    {"match_index": index, "header": str(root / episode_set / f"{episode}.json")}
+                    for index, episode in enumerate(sets[episode_set])
+                ], **fields}))
+                return str(path)
+
+            arguments = dict(
+                checkpoint=str(root / "parent.pt"), parent=str(root / "parent.pt"),
+                collection=collection("plan", "none"), delay_mode="learned", arm="test", iteration=0,
+                out=str(root / "plain.pt"), metrics_out=str(root / "plain.json"), learning_rate=1e-3,
+                batch_size=16, value_loss_weight=0.5, entropy_bonus=0.001, loss_mode="full",
+                card_kl_coefficient=0.0, card_kl_rows="all", decompose_every=0, seed=1,
+            )
+            loader = lambda path: sets[Path(path).parent.name][Path(path).stem]
+            with mock.patch.object(cadence, "load_cadence_episode", loader), mock.patch("builtins.print"):
+                cadence.run_train_iteration(SimpleNamespace(**arguments))
+                plain = torch.load(root / "plain.pt", weights_only=False)
+                self.assertNotIn("spell_trade_weight", plain)
+                self.assertNotIn("spell_trade_weight", json.loads((root / "plain.json").read_text()))
+                trade = dict(arguments, collection=collection("w10", "w10", spell_trade_weight=10),
+                             out=str(root / "trade.pt"), metrics_out=str(root / "trade.json"))
+                cadence.run_train_iteration(SimpleNamespace(**trade))
+                saved = torch.load(root / "trade.pt", weights_only=False)
+                for recorded in (saved, saved["metrics"], json.loads((root / "trade.json").read_text())):
+                    self.assertEqual(recorded["spell_trade_weight"], 10)
+                # The record changes nothing in the update: the rewards are the
+                # collector's, and these episodes carry the same ones.
+                for name, tensor in plain["model_state"].items():
+                    self.assertTrue(torch.equal(tensor, saved["model_state"][name]), name)
+                # Within an arm the weight cannot change, nor appear or vanish.
+                after = dict(trade, checkpoint=str(root / "trade.pt"), iteration=1, out=str(root / "out1.pt"),
+                             metrics_out=str(root / "out1.json"))
+                for name, episode_set, fields in (("plan2", "none", {}), ("w3", "w3", {"spell_trade_weight": 3})):
+                    with self.assertRaisesRegex(ValueError, "spell trade weight changed within an arm"):
+                        cadence.run_train_iteration(SimpleNamespace(**dict(
+                            after, collection=collection(name, episode_set, **fields))))
+                cadence.run_train_iteration(SimpleNamespace(**after))
+                self.assertEqual(torch.load(root / "out1.pt", weights_only=False)["spell_trade_weight"], 10)
+                with self.assertRaisesRegex(ValueError, "spell trade weight changed within an arm"):
+                    cadence.run_train_iteration(SimpleNamespace(**dict(
+                        arguments, checkpoint=str(root / "plain.pt"), iteration=1, out=str(root / "x.pt"),
+                        collection=collection("w10b", "w10", spell_trade_weight=10))))
+                # The learner refuses a collection whose episodes carry another
+                # weight, and an invalid recorded weight.
+                for name, episode_set, fields, message in (
+                    ("mixed-a", "none", {"spell_trade_weight": 10}, "spell trade weight None is not the collection's 10"),
+                    ("mixed-b", "w10", {}, "spell trade weight 10 is not the collection's None"),
+                    ("mixed-c", "w3", {"spell_trade_weight": 10}, "spell trade weight 3 is not the collection's 10"),
+                    ("zero", "none", {"spell_trade_weight": 0}, "invalid spell trade weight"),
+                    ("negative", "none", {"spell_trade_weight": -1}, "invalid spell trade weight"),
+                    ("bool", "none", {"spell_trade_weight": True}, "invalid spell trade weight"),
+                    ("text", "none", {"spell_trade_weight": "10"}, "invalid spell trade weight"),
+                ):
+                    with self.assertRaisesRegex(ValueError, message):
+                        cadence.run_train_iteration(SimpleNamespace(**dict(
+                            arguments, out=str(root / "y.pt"), collection=collection(name, episode_set, **fields))))
+
     def test_heldout_capture_below_the_parent_is_flagged(self) -> None:
         def capture(rows: int, argmax: int, p: float | None) -> dict:
             entry = {

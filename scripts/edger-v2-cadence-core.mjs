@@ -32,11 +32,13 @@ import {
   selectEdgerV2PolicyDecision,
 } from "../src/ai/v2/policy.js";
 import { createRng } from "../src/sim/random.js";
+import { CARD_STATS } from "../src/sim/stats.js";
 import {
   cloneProductionInitialCardState,
   createProductionEngine,
 } from "../src/sim/productionMatch.js";
 import {
+  EDGER_REWARD_V2_ELIXIR_SCALE,
   EDGER_REWARD_VERSIONS,
   assertRewardVersion,
   potentialForActor,
@@ -468,6 +470,84 @@ function emptyFireballAim() {
     [category, { rows: 0, fireball_rows: 0, capture_rows: 0 }]));
 }
 
+// Twelfth comparison (docs/EDGER_CARD_VALUE_COMPARISON.md): the signed spell
+// trade term, training-only. Each of the candidate's decisions that casts
+// Arrows or Fireball earns w x (V - cost) / 75 in its own row's reward, where
+// V is the troop value the cast removes when it lands, by the playstyle
+// diagnostics' rule (spellTroopValue at the hp each troop has at impact).
+// Tower damage is left out, because reward v1 already counts it. A cast that
+// has not landed when the match ends has V = 0.
+export const SPELL_TRADE_SPELLS = Object.freeze(["arrows", "fireball"]);
+
+export function assertSpellTradeWeight(weight) {
+  if (typeof weight !== "number" || !Number.isFinite(weight) || weight < 0) {
+    throw new Error(`invalid spell trade weight ${weight}; expected a finite number >= 0`);
+  }
+  return weight;
+}
+
+export function spellTradeTerm(weight, troopValue, spellId) {
+  return weight * (troopValue - CARD_STATS[spellId].cost) / EDGER_REWARD_V2_ELIXIR_SCALE;
+}
+
+// Each cast's term on its decision row (0 on every other row). `casts` are
+// the records runEdgerV2CadenceMatch keeps: row_index, card_id, landed and
+// troop_value. Sets each cast's term and returns the per-row terms.
+export function spellTradeRowTerms({ weight, casts, rows }) {
+  assertSpellTradeWeight(weight);
+  const terms = new Array(rows).fill(0);
+  const seen = new Set();
+  for (const cast of casts) {
+    if (!SPELL_TRADE_SPELLS.includes(cast.card_id)) {
+      throw new Error(`${cast.card_id} is not a spell trade spell`);
+    }
+    if (!Number.isInteger(cast.row_index) || cast.row_index < 0 || cast.row_index >= rows || seen.has(cast.row_index)) {
+      throw new Error(`spell trade cast row ${cast.row_index} is not a distinct row of ${rows}`);
+    }
+    seen.add(cast.row_index);
+    cast.term = spellTradeTerm(weight, cast.landed ? cast.troop_value : 0, cast.card_id);
+    terms[cast.row_index] = cast.term;
+  }
+  return terms;
+}
+
+function emptySpellTradeSpell() {
+  return { casts: 0, landed: 0, good: 0, troop_value: 0, tower_damage: 0, term: 0 };
+}
+
+// Per-match record of the term: every cast, and totals per spell. A good cast
+// is a landed cast whose troop value is at least the spell's cost.
+export function spellTradeRecord({ weight, casts }) {
+  const bySpell = Object.fromEntries(SPELL_TRADE_SPELLS.map((spellId) => [spellId, emptySpellTradeSpell()]));
+  for (const cast of casts) {
+    const totals = bySpell[cast.card_id];
+    totals.casts += 1;
+    totals.landed += cast.landed ? 1 : 0;
+    totals.good += cast.landed && cast.troop_value >= CARD_STATS[cast.card_id].cost ? 1 : 0;
+    totals.troop_value += cast.troop_value;
+    totals.tower_damage += cast.tower_damage;
+    totals.term += cast.term;
+  }
+  return {
+    weight,
+    term_sum: casts.reduce((total, cast) => total + cast.term, 0),
+    by_spell: bySpell,
+    casts: casts.map((cast) => ({
+      row_index: cast.row_index,
+      tick: cast.tick,
+      card_id: cast.card_id,
+      effect_id: cast.effect_id,
+      resolve_tick: cast.resolve_tick,
+      landed: cast.landed,
+      impact_tick: cast.impact_tick,
+      troops_hit: cast.troops_hit,
+      troop_value: cast.troop_value,
+      tower_damage: cast.tower_damage,
+      term: cast.term,
+    })),
+  };
+}
+
 // Same potential and terminal reward as deriveDecisionSequence (reward v1).
 export function scorePotentialForActor(engine, actor) {
   return v1PotentialForActor(engine, actor);
@@ -484,13 +564,22 @@ export function terminalRewardForActor(result, actor) {
 // This is the reward loop of deriveDecisionSequence applied to one actor: each
 // row's interval runs to the next recorded decision, and the last row's runs
 // to result.tick + 1, where the terminal reward is discounted and added.
+//
+// `spellTradeTerms` (twelfth comparison; null = the earlier rewards exactly)
+// adds each row's spell trade term to its reward. Returns follow from the
+// rewards by the same recursion, so a term reaches its own row's return and,
+// discounted, every earlier row's.
 export function assignDecisionRewards({
   rows,
   finalPotential,
   result,
   actor,
   perTickGamma = EDGER_V2_CADENCE_PER_TICK_GAMMA,
+  spellTradeTerms = null,
 }) {
+  if (spellTradeTerms !== null && spellTradeTerms.length !== rows.length) {
+    throw new Error("spell trade terms do not cover the rows");
+  }
   let nextPotential = finalPotential;
   let nextTick = result.tick + 1;
   const terminal = terminalRewardForActor(result, actor);
@@ -499,7 +588,8 @@ export function assignDecisionRewards({
     const row = rows[index];
     const deltaTicks = Math.max(1, nextTick - row.tick);
     const discount = perTickGamma ** deltaTicks;
-    const shaped = discount * nextPotential - row.potential;
+    const potentialStep = discount * nextPotential - row.potential;
+    const shaped = spellTradeTerms === null ? potentialStep : potentialStep + spellTradeTerms[index];
     row.reward = shaped + (index === rows.length - 1 ? discount * terminal : 0);
     row.discounted_return = shaped + discount * nextReturn;
     row.interval_ticks = deltaTicks;
@@ -574,6 +664,11 @@ export function actionStreamHash(actions) {
 // records punish_variant, and each cast's impact tick is checked against the
 // engine's schedule.
 //
+// `spellTradeWeight` (twelfth comparison; default 0, which changes nothing)
+// adds the spell trade term (spellTradeTerm above) to the rewards of recorded
+// rows, so it needs recordRows. The games are unchanged. A non-zero weight
+// adds `spell_trade` (spellTradeRecord) to the result.
+//
 // Fireball diagnostics (ninth comparison), all off by default and absent from
 // the result unless requested:
 // - `fireballOpportunityLog`: the candidate's first decision of each
@@ -604,9 +699,16 @@ export function runEdgerV2CadenceMatch({
   fireballOpportunityLog = false,
   forcedFireball = null,
   recordFireballAim = false,
+  spellTradeWeight = 0,
 }) {
   assertCadence(cadence);
   assertRewardVersion(rewardVersion);
+  assertSpellTradeWeight(spellTradeWeight);
+  if (spellTradeWeight > 0 && !recordRows) {
+    throw new Error("a spell trade weight shapes recorded rows; it needs recordRows");
+  }
+  // The candidate's spell casts, bound to their effects for the impact.
+  const spellTrade = spellTradeWeight > 0 ? { pending: null, byEffect: new Map(), casts: [] } : null;
   if (mode !== "deterministic" && mode !== "sample") {
     throw new Error(`unknown cadence match mode ${mode}`);
   }
@@ -661,23 +763,45 @@ export function runEdgerV2CadenceMatch({
     policy_diagnostics: emptyPolicyDiagnosticsStats(),
   };
   const decisionTicks = [];
+  // Impacts of the punisher's casts (eleventh comparison) and of the
+  // candidate's spell trade casts (twelfth), seen through the tracker.
+  const recordPunisherImpact = (event, impact) => {
+    const own = punisherEffects.get(event.effect_id);
+    if (own === undefined) {
+      return;
+    }
+    punisherEffects.delete(event.effect_id);
+    const counts = punisher.impacts[own.spellId];
+    counts.casts += 1;
+    counts.troops_hit += impact.troops_hit;
+    counts.troops_killed += impact.troops_killed;
+    counts.troop_value += impact.troop_value;
+    counts.tower_damage += impact.tower_damage;
+    if (forecaster && Math.abs(impact.troop_value - own.value) <= 1e-9) {
+      counts.forecast_exact += 1;
+    }
+  };
+  const recordSpellTradeImpact = (event, impact) => {
+    const cast = spellTrade.byEffect.get(event.effect_id);
+    if (cast === undefined) {
+      return;
+    }
+    spellTrade.byEffect.delete(event.effect_id);
+    cast.landed = true;
+    cast.impact_tick = event.tick;
+    cast.troops_hit = impact.troops_hit;
+    cast.troop_value = impact.troop_value;
+    cast.tower_damage = impact.tower_damage;
+  };
   // Descriptive playstyle diagnostics; the tracker only reads engine state.
-  const playstyle = createPlaystyleTracker(candidateActor, punisher
+  const playstyle = createPlaystyleTracker(candidateActor, punisher || spellTrade
     ? {
         onSpellImpact: (event, impact) => {
-          const own = punisherEffects.get(event.effect_id);
-          if (own === undefined) {
-            return;
+          if (punisher) {
+            recordPunisherImpact(event, impact);
           }
-          punisherEffects.delete(event.effect_id);
-          const counts = punisher.impacts[own.spellId];
-          counts.casts += 1;
-          counts.troops_hit += impact.troops_hit;
-          counts.troops_killed += impact.troops_killed;
-          counts.troop_value += impact.troop_value;
-          counts.tower_damage += impact.tower_damage;
-          if (forecaster && Math.abs(impact.troop_value - own.value) <= 1e-9) {
-            counts.forecast_exact += 1;
+          if (spellTrade) {
+            recordSpellTradeImpact(event, impact);
           }
         },
       }
@@ -827,6 +951,9 @@ export function runEdgerV2CadenceMatch({
             x: decision.action.x,
             y: decision.action.y,
           });
+          if (spellTrade && SPELL_TRADE_SPELLS.includes(decision.action.cardId)) {
+            spellTrade.pending = { row_index: rows.length - 1, tick, card_id: decision.action.cardId };
+          }
         } else {
           stats.illegal_attempts += 1;
         }
@@ -930,6 +1057,35 @@ export function runEdgerV2CadenceMatch({
       }
       punisherCast = null;
     }
+    if (spellTrade?.pending) {
+      // Bind the candidate's cast to its effect before any impact is counted.
+      const cast = spellTrade.pending;
+      const events = engine.state.replay.events;
+      let played = null;
+      for (let index = eventsBeforeStep; index < events.length; index += 1) {
+        const event = events[index];
+        if (event.type === "card_played" && event.actor === candidateActor && event.tick === cast.tick &&
+            event.card_id === cast.card_id) {
+          played = event;
+        }
+      }
+      if (played === null) {
+        throw new Error(`the engine refused the candidate's ${cast.card_id} at tick ${cast.tick}`);
+      }
+      Object.assign(cast, {
+        effect_id: played.effect_id,
+        resolve_tick: played.resolve_tick,
+        landed: false,
+        impact_tick: null,
+        troops_hit: 0,
+        troop_value: 0,
+        tower_damage: 0,
+        term: 0,
+      });
+      spellTrade.byEffect.set(played.effect_id, cast);
+      spellTrade.casts.push(cast);
+      spellTrade.pending = null;
+    }
     playstyleAfterStep(playstyle, engine);
     if (forced) {
       const events = engine.state.replay.events;
@@ -960,6 +1116,9 @@ export function runEdgerV2CadenceMatch({
       finalPotential: terminalPotentialForActor(engine, candidateActor, rewardVersion),
       result,
       actor: candidateActor,
+      spellTradeTerms: spellTrade
+        ? spellTradeRowTerms({ weight: spellTradeWeight, casts: spellTrade.casts, rows: rows.length })
+        : null,
     });
   }
 
@@ -1021,6 +1180,7 @@ export function runEdgerV2CadenceMatch({
     ...(fireballOpportunityLog ? { fireball_opportunities: firstOpportunities } : {}),
     ...(forcedFireball ? { forced_fireball: forced } : {}),
     ...(fireballAim ? { fireball_aim: fireballAim } : {}),
+    ...(spellTrade ? { spell_trade: spellTradeRecord({ weight: spellTradeWeight, casts: spellTrade.casts }) } : {}),
     rows: recordRows ? rows : null,
     probes: probeStride > 0 ? probes : null,
     replay: returnReplay
