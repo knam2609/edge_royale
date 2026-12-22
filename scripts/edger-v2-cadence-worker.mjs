@@ -7,11 +7,18 @@ import { parentPort } from "node:worker_threads";
 import { validateEdgerV2PolicyModel } from "../src/ai/v2/policy.js";
 import {
   ARROWS_CARD_INDEX,
+  EDGER_V2_CADENCE_MAX_TICKS,
   EDGER_V2_CADENCE_REWARD_VERSION,
   encodeCadenceEpisode,
   runEdgerV2CadenceMatch,
 } from "./edger-v2-cadence-core.mjs";
 import { EDGER_RETIRED_V1_MODEL } from "./edger-harness-opponents.mjs";
+import {
+  createLaneMirrorProbe,
+  openingCardState,
+  replayMirroredGame,
+  uniqueBranches,
+} from "./edger-lane-mirror.mjs";
 import { punishMarginFromRecord } from "./edger-stack-punisher.mjs";
 
 const models = new Map();
@@ -298,7 +305,91 @@ export function collectArrowsBranch({ matchArgs, rollout }) {
   };
 }
 
+// One game of the lane mirror test (fifteenth comparison, Stage 1,
+// docs/EDGER_LANE_VARIETY_COMPARISON.md). The own game is replayed with the
+// mirror probe (scripts/edger-lane-mirror.mjs) and must reproduce its
+// recorded hashes and point. Then the mirrored whole-game replay (fidelity),
+// and one lane-swap game per unique branch decision: the same card on the
+// mirrored tile with the same delay, after which the model plays on.
+// delta = point(own) - point(swap).
+export function runLaneMirrorSpec(spec) {
+  const wallStarted = performance.now();
+  const model = loadModel(spec.model_path);
+  const game = {
+    seed: spec.seed,
+    candidateActor: spec.candidate_actor,
+    model,
+    cadence: spec.cadence,
+    opponentBotId: spec.opponent,
+    edgerBotModel: EDGER_RETIRED_V1_MODEL,
+  };
+  const opponentActor = spec.candidate_actor === "blue" ? "red" : "blue";
+  const probe = createLaneMirrorProbe({
+    model,
+    opponentCardState: spec.opponent_card_seed === undefined
+      ? null
+      : openingCardState(spec.opponent_card_seed, opponentActor),
+  });
+  const own = runEdgerV2CadenceMatch({ ...game, returnReplay: true, probe });
+  const output = {
+    spec_id: spec.spec_id,
+    pair_id: spec.pair_id,
+    match_index: spec.match_index ?? null,
+    seed: spec.seed,
+    candidate_actor: spec.candidate_actor,
+    opponent: spec.opponent,
+    own: { ...matchSummary(own), illegal_attempts: own.stats.illegal_attempts },
+    identity: own.action_stream_hash === spec.expected_action_stream_hash &&
+      own.final_state_hash === spec.expected_final_state_hash &&
+      own.candidate_point === spec.expected_candidate_point,
+    mirror: probe.record,
+    fidelity: null,
+    branches: [],
+  };
+  if (output.identity) {
+    output.fidelity = replayMirroredGame({
+      seed: spec.seed,
+      actions: own.replay.actions,
+      snapshots: probe.snapshots,
+      finalSnapshot: probe.finalSnapshot,
+      recordedPlays: own.replay.events.filter((event) => event.type === "card_played"),
+      maxTicks: EDGER_V2_CADENCE_MAX_TICKS,
+    });
+    for (const branch of uniqueBranches(probe.record.branches)) {
+      const { state_hash: stateHash, ...decision } = branch;
+      const swap = runEdgerV2CadenceMatch({
+        ...game,
+        forcedLaneSwap: {
+          decision_index: branch.decision_index,
+          tick: branch.tick,
+          card_id: branch.card_id,
+          x: branch.x,
+          y: branch.y,
+          delay_ticks: branch.delay_ticks,
+          state_hash: stateHash,
+        },
+      });
+      if (!swap.forced_lane_swap?.played) {
+        throw new Error(`the lane swap at decision ${branch.decision_index} was never played`);
+      }
+      output.branches.push({
+        ...decision,
+        swap: { ...matchSummary(swap), illegal_attempts: swap.stats.illegal_attempts },
+        delta: own.candidate_point - swap.candidate_point,
+      });
+    }
+  }
+  // The probe's per-family selections are in `branches`; drop the duplicate.
+  const { branches: _families, ...mirror } = output.mirror;
+  output.mirror = mirror;
+  output.wall_seconds = (performance.now() - wallStarted) / 1000;
+  return output;
+}
+
 export function runCadenceSpec(spec) {
+  if (spec.kind === "lane-mirror") {
+    return runLaneMirrorSpec(spec);
+  }
   if (spec.kind === "fireball-branch") {
     return runFireballBranchSpec(spec);
   }

@@ -628,6 +628,34 @@ export function decidePlaceboArrowsCast({ model, engine, opportunity, legalActio
   };
 }
 
+// The forced decision of a lane swap branch (fifteenth comparison, Stage 1):
+// the model's own troop play, checked against the record, moved to the
+// mirrored tile (18 - x, same row) with the same card and delay.
+export function decideLaneSwap({ engine, actor, legalActions, natural, forcedLaneSwap, tick }) {
+  const own = natural.action;
+  if (tick !== forcedLaneSwap.tick || own.type !== "PLAY_CARD" || own.cardId !== forcedLaneSwap.card_id ||
+      own.x !== forcedLaneSwap.x || own.y !== forcedLaneSwap.y || natural.delayTicks !== forcedLaneSwap.delay_ticks ||
+      (forcedLaneSwap.state_hash !== undefined && engine.getStateHash() !== forcedLaneSwap.state_hash)) {
+    throw new Error(`lane swap branch diverged at decision ${forcedLaneSwap.decision_index} (tick ${tick})`);
+  }
+  if (CARD_STATS[own.cardId]?.type !== "troop") {
+    throw new Error("a lane swap moves a troop play");
+  }
+  const swapX = EDGER_V2_BOARD_WIDTH - own.x;
+  if (!legalActions.some((candidate) => candidate.cardId === own.cardId && candidate.x === swapX && candidate.y === own.y)) {
+    throw new Error(`the lane swap tile is not legal at decision ${forcedLaneSwap.decision_index}`);
+  }
+  const action = { type: "PLAY_CARD", cardId: own.cardId, x: swapX, y: own.y };
+  return {
+    ...natural,
+    action,
+    indices: {
+      ...natural.indices,
+      placement_index: encodeEdgerV2Action({ actor, action, delayTicks: natural.delayTicks }).placement_index,
+    },
+  };
+}
+
 function emptyFireballAim() {
   return Object.fromEntries(FIREBALL_OPPORTUNITY_CATEGORIES.map((category) =>
     [category, { rows: 0, fireball_rows: 0, capture_rows: 0 }]));
@@ -862,6 +890,20 @@ export function actionStreamHash(actions) {
 // decision first draws as the rollout did, so the sampler stays aligned, and
 // checks the state and the draw when given as `state_hash` and
 // `sampled_indices`.
+//
+// Lane mirror (fifteenth comparison, Stage 1,
+// docs/EDGER_LANE_VARIETY_COMPARISON.md; scripts/edger-lane-mirror.mjs),
+// off by default and absent from the result unless requested:
+// - `probe` ({ decision?, finish? }): called with { engine, actor,
+//   legalActions, decision, decisionIndex, tick } after each of the
+//   candidate's decisions, and with the engine after the game. It must only
+//   read; the game is unchanged.
+// - `forcedLaneSwap` ({ decision_index, tick, card_id, x, y, delay_ticks,
+//   state_hash? }): at exactly that decision the model's own choice must be
+//   that troop at that tile with that delay (and the state hash, if given),
+//   or the branch has diverged; the same card is then played on the mirrored
+//   tile (18 - x, same row) with the same delay. Deterministic
+//   learned-cadence games only.
 export function runEdgerV2CadenceMatch({
   seed,
   candidateActor,
@@ -884,6 +926,8 @@ export function runEdgerV2CadenceMatch({
   spellTradeWeight = 0,
   arrowsOpportunityLog = false,
   forcedArrows = null,
+  probe = null,
+  forcedLaneSwap = null,
 }) {
   assertCadence(cadence);
   assertRewardVersion(rewardVersion);
@@ -908,6 +952,11 @@ export function runEdgerV2CadenceMatch({
   if (forcedArrows && forcedFireball) {
     throw new Error("a branch forces one decision: Arrows or Fireball, not both");
   }
+  if (forcedLaneSwap && (mode !== "deterministic" || cadence !== EDGER_V2_CADENCES.LEARNED ||
+      forcedArrows || forcedFireball)) {
+    throw new Error("a lane swap branch replays a deterministic learned-cadence game and forces nothing else");
+  }
+  let laneSwapRecord = null;
   const arrowsForecaster = arrowsOpportunityLog || forcedArrows ? createImpactForecaster() : null;
   let firstArrows = null;
   let forcedArrowsRecord = null;
@@ -1060,7 +1109,7 @@ export function runEdgerV2CadenceMatch({
           }
         }
       }
-      const decision = forceArrowsHere
+      const naturalDecision = forceArrowsHere
         ? forcedArrows.placebo
           ? decidePlaceboArrowsCast({
               model, engine, opportunity: arrowsBranch, legalActions, forecaster: arrowsForecaster,
@@ -1083,7 +1132,22 @@ export function runEdgerV2CadenceMatch({
             cadence,
             sampler,
           });
+      const decision = forcedLaneSwap !== null && decisionIndex === forcedLaneSwap.decision_index
+        ? decideLaneSwap({ engine, actor: candidateActor, legalActions, natural: naturalDecision, forcedLaneSwap, tick })
+        : naturalDecision;
+      if (decision !== naturalDecision) {
+        laneSwapRecord = {
+          decision_index: decisionIndex,
+          tick,
+          card_id: decision.action.cardId,
+          own_tile: { x: naturalDecision.action.x, y: naturalDecision.action.y },
+          swap_tile: { x: decision.action.x, y: decision.action.y },
+          delay_ticks: decision.delayTicks,
+          played: false,
+        };
+      }
       stats.inference_ms += performance.now() - started;
+      probe?.decision?.({ engine, actor: candidateActor, legalActions, decision, decisionIndex, tick });
       if (category && fireballOpportunityLog && firstOpportunities[category] === null) {
         firstOpportunities[category] = {
           decision_index: decisionIndex,
@@ -1393,6 +1457,20 @@ export function runEdgerV2CadenceMatch({
       spellTrade.casts.push(cast);
       spellTrade.pending = null;
     }
+    if (laneSwapRecord !== null && !laneSwapRecord.played) {
+      const events = engine.state.replay.events;
+      for (let index = eventsBeforeStep; index < events.length; index += 1) {
+        const event = events[index];
+        if (event.type === "card_played" && event.actor === candidateActor && event.tick === laneSwapRecord.tick &&
+            event.card_id === laneSwapRecord.card_id && event.x === laneSwapRecord.swap_tile.x &&
+            event.y === laneSwapRecord.swap_tile.y) {
+          laneSwapRecord.played = true;
+        }
+      }
+      if (!laneSwapRecord.played) {
+        throw new Error(`the engine refused the lane swap at tick ${laneSwapRecord.tick}`);
+      }
+    }
     if (forcedArrowsPending) {
       // Bind the forced cast to its effect before any impact is counted.
       const events = engine.state.replay.events;
@@ -1438,6 +1516,10 @@ export function runEdgerV2CadenceMatch({
   if (!result) {
     throw new Error(`cadence match seed ${seed} did not finish within ${maxTicks} ticks`);
   }
+  if (forcedLaneSwap && laneSwapRecord === null) {
+    throw new Error(`the lane swap decision ${forcedLaneSwap.decision_index} was never reached`);
+  }
+  probe?.finish?.(engine);
   if (recordRows) {
     assignDecisionRewards({
       rows,
@@ -1510,6 +1592,7 @@ export function runEdgerV2CadenceMatch({
     ...(fireballAim ? { fireball_aim: fireballAim } : {}),
     ...(arrowsOpportunityLog ? { arrows_opportunity: firstArrows } : {}),
     ...(forcedArrows ? { forced_arrows: forcedArrowsRecord } : {}),
+    ...(forcedLaneSwap ? { forced_lane_swap: laneSwapRecord } : {}),
     ...(spellTrade ? { spell_trade: spellTradeRecord({ weight: spellTradeWeight, casts: spellTrade.casts }) } : {}),
     rows: recordRows ? rows : null,
     probes: probeStride > 0 ? probes : null,

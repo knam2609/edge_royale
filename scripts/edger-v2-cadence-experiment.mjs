@@ -1583,6 +1583,82 @@ async function commandArrowsBranch(args) {
   }
 }
 
+// The lane mirror test and the reached-state lane-value comparison
+// (fifteenth comparison, Stage 1, docs/EDGER_LANE_VARIETY_COMPARISON.md;
+// scripts/edger-lane-mirror.mjs). Every game is replayed with the mirror
+// probe and must reproduce its recorded hashes and point; then the mirrored
+// whole-game replay and the lane-swap branch games (runLaneMirrorSpec). The
+// opener's opponent-hand read uses the opening hand and queue of the next
+// game of the same evaluation with the model on the same side. The report
+// keeps every game's record; the frozen analysis reads them. Evaluation
+// only: no learner, no promotion use.
+export const LANE_MIRROR_REPORT_SCHEMA = "edger_v2_lane_mirror_v1";
+
+export function laneMirrorSpecs({ evaluations, modelPath }) {
+  const specs = fireballBranchSpecs({ evaluations, modelPath, kind: "lane-mirror" });
+  let offset = 0;
+  for (const evaluation of evaluations) {
+    const games = specs.slice(offset, offset + evaluation.results.length);
+    offset += evaluation.results.length;
+    for (const actor of ["blue", "red"]) {
+      const side = games.filter((spec) => spec.candidate_actor === actor);
+      side.forEach((spec, index) => {
+        spec.opponent_card_seed = side[(index + 1) % side.length].seed;
+      });
+    }
+  }
+  return specs;
+}
+
+export function laneMirrorInstrumentProblems(games) {
+  return {
+    identity: games.filter((game) => !game.identity).map((game) => game.spec_id),
+    observation_contract: games.filter((game) =>
+      game.mirror.contract.global_mismatches > 0 || game.mirror.contract.cells_outside > 0).map((game) => game.spec_id),
+    legal_contract: games.filter((game) => game.mirror.contract.legal_mismatches > 0).map((game) => game.spec_id),
+    illegal_attempts: games.filter((game) => game.own.illegal_attempts > 0 ||
+      game.branches.some((branch) => branch.swap.illegal_attempts > 0)).map((game) => game.spec_id),
+  };
+}
+
+async function commandLaneMirror(args) {
+  const modelPath = path.resolve(required(args, "model"));
+  const modelSha256 = sha256File(modelPath);
+  const files = asList(required(args, "evaluations")).map((file) => path.resolve(file));
+  const evaluations = files.map((file) => JSON.parse(fs.readFileSync(file, "utf8")));
+  evaluations.forEach((evaluation, index) => {
+    if (evaluation.schema_version !== "edger_v2_cadence_evaluation_v1" || evaluation.model_sha256 !== modelSha256 ||
+        evaluation.cadence !== EDGER_V2_CADENCES.LEARNED || evaluation.deterministic_choices !== true ||
+        evaluation.opponent_model || evaluation.punish_margin !== undefined) {
+      throw new Error(`${files[index]} is not a deterministic learned-cadence bot evaluation of this model`);
+    }
+  });
+  const specs = laneMirrorSpecs({ evaluations, modelPath });
+  const started = Date.now();
+  const games = await runCadenceSpecs(specs, {
+    workers: Number(args.workers ?? 7),
+    onResult: progress(`${args.label ?? "lane-mirror"}`),
+  });
+  const problems = laneMirrorInstrumentProblems(games);
+  const failed = Object.values(problems).some((list) => list.length > 0);
+  writeJson(required(args, "out"), {
+    schema_version: LANE_MIRROR_REPORT_SCHEMA,
+    label: args.label ?? null,
+    model: modelPath,
+    model_sha256: modelSha256,
+    evaluations: files.map((file, index) => ({
+      path: file, sha256: sha256File(file), opponent: evaluations[index].opponent, games: evaluations[index].results.length,
+    })),
+    instrument: { games: games.length, failed, problems },
+    wall_seconds: (Date.now() - started) / 1000,
+    games,
+  });
+  if (failed) {
+    throw new Error(`lane mirror instrument failure: ${JSON.stringify(
+      Object.fromEntries(Object.entries(problems).map(([key, list]) => [key, list.length])))}`);
+  }
+}
+
 // One model's routine diagnostics over its evaluation files (one per
 // opponent): pooled over every game once, and per opponent.
 export function policyDiagnosticsReport(evaluations, { label = null } = {}) {
@@ -3115,6 +3191,7 @@ const COMMANDS = {
   evaluate: commandEvaluate,
   "fireball-branch": commandFireballBranch,
   "arrows-branch": commandArrowsBranch,
+  "lane-mirror": commandLaneMirror,
   probe: commandProbe,
   collect: commandCollect,
   "train-arm": commandTrainArm,
