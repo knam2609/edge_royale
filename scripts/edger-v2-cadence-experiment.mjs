@@ -1423,6 +1423,114 @@ export function summarizeArrowsBranches(games) {
   };
 }
 
+// The empty-tile Arrows placebo (fourteenth comparison, Stage 1,
+// docs/EDGER_ARROWS_TRAINING_COMPARISON.md): `arrows-branch --placebo
+// --branch-report <the thirteenth comparison's report for this model>`.
+// Every own game and every recorded cast game must reproduce; each branch
+// then gets one placebo game. trade = cast − placebo, placebo_effect =
+// placebo − own, and their sum must equal the recorded Δ.
+export const ARROWS_PLACEBO_SCHEMA = "edger_v2_arrows_placebo_v1";
+
+export function arrowsPlaceboSpecs({ evaluations, evaluationFiles, modelPath, modelSha256, report }) {
+  if (report.schema_version !== ARROWS_BRANCH_SCHEMA || report.own_only !== false || report.summary === null ||
+      report.identity?.failures?.length !== 0) {
+    throw new Error("the branch report is not a complete thirteenth-comparison branch report");
+  }
+  if (report.model_sha256 !== modelSha256) {
+    throw new Error("the branch report is for another model");
+  }
+  if (report.evaluations.length !== evaluationFiles.length ||
+      report.evaluations.some((entry, index) => entry.sha256 !== sha256File(evaluationFiles[index]))) {
+    throw new Error("the branch report was made from other evaluations");
+  }
+  const specs = fireballBranchSpecs({ evaluations, modelPath, kind: "arrows-placebo" });
+  if (report.games.length !== specs.length) {
+    throw new Error(`the branch report has ${report.games.length} games, the evaluations ${specs.length}`);
+  }
+  return specs.map((spec, index) => {
+    const game = report.games[index];
+    if (game.spec_id !== spec.spec_id || game.seed !== spec.seed || game.candidate_actor !== spec.candidate_actor ||
+        game.opponent !== spec.opponent || game.pair_id !== spec.pair_id) {
+      throw new Error(`branch report game ${index} does not match evaluation game ${spec.spec_id}`);
+    }
+    return {
+      ...spec,
+      recorded: {
+        opportunity: game.opportunity,
+        branched: game.branched,
+        delta: game.branched ? game.forced.delta : null,
+        cast: game.branched
+          ? {
+              action_stream_hash: game.forced.action_stream_hash,
+              final_state_hash: game.forced.final_state_hash,
+              candidate_point: game.forced.candidate_point,
+              delay_ticks: game.forced.cast.delay_ticks,
+            }
+          : null,
+      },
+    };
+  });
+}
+
+export function summarizeArrowsPlacebos(games) {
+  const branched = games.filter((game) => game.branched);
+  const sum = (values) => values.reduce((total, value) => total + value, 0);
+  const replaced = (filter) => branched.filter((game) => filter(game.opportunity.own_card));
+  return {
+    games: games.length,
+    games_with_opportunity: games.filter((game) => game.opportunity !== null).length,
+    own_casts: games.filter((game) => game.opportunity?.own_cast === true).length,
+    branched: branched.length,
+    placebo_resolved: branched.filter((game) => game.placebo.cast.resolved).length,
+    placebo_hits: branched.filter((game) => game.placebo.cast.hit).length,
+    illegal_attempts: sum(games.map((game) =>
+      game.own.illegal_attempts + (game.cast?.illegal_attempts ?? 0) + (game.placebo?.illegal_attempts ?? 0))),
+    trade_sum: sum(branched.map((game) => game.trade)),
+    trade_mean: meanOrNull(branched.map((game) => game.trade)),
+    placebo_effect_mean: meanOrNull(branched.map((game) => game.placebo_effect)),
+    delta_mean: meanOrNull(branched.map((game) => game.delta)),
+    trade_mean_replaced_pass: meanOrNull(replaced((card) => card === "PASS").map((game) => game.trade)),
+    trade_mean_replaced_troop: meanOrNull(replaced((card) => card !== "PASS").map((game) => game.trade)),
+  };
+}
+
+async function commandArrowsPlacebo(args, { modelPath, modelSha256, files, evaluations }) {
+  const reportPath = path.resolve(required(args, "branch-report"));
+  const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+  const specs = arrowsPlaceboSpecs({ evaluations, evaluationFiles: files, modelPath, modelSha256, report });
+  const started = Date.now();
+  const games = await runCadenceSpecs(specs, {
+    workers: Number(args.workers ?? 7),
+    onResult: progress(`${args.label ?? "arrows-placebo"}`),
+  });
+  const failures = {
+    own: games.filter((game) => !game.identity).map((game) => game.spec_id),
+    opportunity: games.filter((game) => game.identity && !game.opportunity_identity).map((game) => game.spec_id),
+    cast: games.filter((game) => game.cast_identity === false).map((game) => game.spec_id),
+    delta: games.filter((game) => game.branched && !game.delta_identity).map((game) => game.spec_id),
+  };
+  const failed = Object.values(failures).some((list) => list.length > 0);
+  const output = {
+    schema_version: ARROWS_PLACEBO_SCHEMA,
+    label: args.label ?? null,
+    model: modelPath,
+    model_sha256: modelSha256,
+    branch_report: { path: reportPath, sha256: sha256File(reportPath) },
+    evaluations: files.map((file, index) => ({
+      path: file, sha256: sha256File(file), opponent: evaluations[index].opponent, games: evaluations[index].results.length,
+    })),
+    identity: { games: games.length, failures },
+    wall_seconds: (Date.now() - started) / 1000,
+    summary: failed ? null : summarizeArrowsPlacebos(games),
+    games,
+  };
+  writeJson(required(args, "out"), output);
+  if (failed) {
+    throw new Error(`placebo replays did not reproduce the thirteenth comparison: ${JSON.stringify(
+      Object.fromEntries(Object.entries(failures).map(([key, list]) => [key, list.length])))}`);
+  }
+}
+
 async function commandArrowsBranch(args) {
   const modelPath = path.resolve(required(args, "model"));
   const modelSha256 = sha256File(modelPath);
@@ -1435,6 +1543,16 @@ async function commandArrowsBranch(args) {
       throw new Error(`${files[index]} is not a deterministic learned-cadence bot evaluation of this model`);
     }
   });
+  if (args.placebo === true) {
+    if (args["own-only"] === true) {
+      throw new Error("--placebo and --own-only do not combine");
+    }
+    await commandArrowsPlacebo(args, { modelPath, modelSha256, files, evaluations });
+    return;
+  }
+  if (args["branch-report"] !== undefined) {
+    throw new Error("--branch-report needs --placebo");
+  }
   const ownOnly = args["own-only"] === true;
   const specs = fireballBranchSpecs({
     evaluations, modelPath, kind: "arrows-branch", extra: ownOnly ? { own_only: true } : {},

@@ -150,12 +150,94 @@ export function runArrowsBranchSpec(spec) {
   return output;
 }
 
+// One game of an Arrows placebo set (fourteenth comparison, Stage 1,
+// docs/EDGER_ARROWS_TRAINING_COMPARISON.md). `spec.recorded` is the
+// thirteenth comparison's record of this game: its opportunity, whether it was
+// branched, and the forced game's hashes, point and delay. The own game must
+// reproduce the evaluation and the recorded opportunity; a branched game's
+// cast game must reproduce the recorded forced game; then the placebo game
+// plays Arrows at the empty tile with the cast's recorded delay.
+export function runArrowsPlaceboSpec(spec) {
+  const wallStarted = performance.now();
+  const model = loadModel(spec.model_path);
+  const recorded = spec.recorded;
+  const game = {
+    seed: spec.seed,
+    candidateActor: spec.candidate_actor,
+    model,
+    cadence: spec.cadence,
+    opponentBotId: spec.opponent,
+    edgerBotModel: EDGER_RETIRED_V1_MODEL,
+  };
+  const own = runEdgerV2CadenceMatch({ ...game, arrowsOpportunityLog: true });
+  const opportunity = own.arrows_opportunity;
+  const output = {
+    spec_id: spec.spec_id,
+    pair_id: spec.pair_id,
+    match_index: spec.match_index ?? null,
+    seed: spec.seed,
+    candidate_actor: spec.candidate_actor,
+    opponent: spec.opponent,
+    own: { ...matchSummary(own), illegal_attempts: own.stats.illegal_attempts },
+    identity: own.action_stream_hash === spec.expected_action_stream_hash &&
+      own.final_state_hash === spec.expected_final_state_hash &&
+      own.candidate_point === spec.expected_candidate_point,
+    opportunity,
+    opportunity_identity: JSON.stringify(opportunity) === JSON.stringify(recorded.opportunity),
+    recorded_branched: recorded.branched,
+    branched: false,
+  };
+  if (output.identity && output.opportunity_identity && recorded.branched) {
+    const forcedArrows = {
+      decision_index: opportunity.decision_index,
+      tick: opportunity.tick,
+      tile: opportunity.tile,
+      forecast_value: opportunity.forecast_value,
+    };
+    const cast = runEdgerV2CadenceMatch({ ...game, forcedArrows });
+    output.cast = {
+      ...matchSummary(cast),
+      illegal_attempts: cast.stats.illegal_attempts,
+      cast: cast.forced_arrows,
+    };
+    output.cast_identity = cast.forced_arrows?.cast_played === true &&
+      cast.action_stream_hash === recorded.cast.action_stream_hash &&
+      cast.final_state_hash === recorded.cast.final_state_hash &&
+      cast.candidate_point === recorded.cast.candidate_point &&
+      cast.forced_arrows.delay_ticks === recorded.cast.delay_ticks;
+    if (output.cast_identity) {
+      const placebo = runEdgerV2CadenceMatch({
+        ...game,
+        forcedArrows: { ...forcedArrows, placebo: { delay_ticks: recorded.cast.delay_ticks } },
+      });
+      if (!placebo.forced_arrows?.cast_played) {
+        throw new Error(`placebo Arrows decision ${opportunity.decision_index} was never played`);
+      }
+      output.branched = true;
+      output.placebo = {
+        ...matchSummary(placebo),
+        illegal_attempts: placebo.stats.illegal_attempts,
+        cast: placebo.forced_arrows,
+      };
+      output.delta = cast.candidate_point - own.candidate_point;
+      output.trade = cast.candidate_point - placebo.candidate_point;
+      output.placebo_effect = placebo.candidate_point - own.candidate_point;
+      output.delta_identity = output.delta === recorded.delta && output.trade + output.placebo_effect === output.delta;
+    }
+  }
+  output.wall_seconds = (performance.now() - wallStarted) / 1000;
+  return output;
+}
+
 export function runCadenceSpec(spec) {
   if (spec.kind === "fireball-branch") {
     return runFireballBranchSpec(spec);
   }
   if (spec.kind === "arrows-branch") {
     return runArrowsBranchSpec(spec);
+  }
+  if (spec.kind === "arrows-placebo") {
+    return runArrowsPlaceboSpec(spec);
   }
   const wallStarted = performance.now();
   const model = loadModel(spec.model_path);

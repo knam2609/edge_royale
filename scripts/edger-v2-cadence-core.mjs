@@ -23,6 +23,7 @@ import {
   buildEdgerV2LegalMasks,
   buildEdgerV2Observation,
   decodeEdgerV2Action,
+  encodeEdgerV2Action,
 } from "../src/ai/v2/observation.js";
 import {
   computeEdgerV2CardLogits,
@@ -31,6 +32,7 @@ import {
   encodeEdgerV2PolicyState,
   selectEdgerV2PolicyDecision,
 } from "../src/ai/v2/policy.js";
+import { ARROWS_CONFIG } from "../src/sim/config.js";
 import { createRng } from "../src/sim/random.js";
 import { CARD_STATS } from "../src/sim/stats.js";
 import {
@@ -548,6 +550,84 @@ export function decideForcedArrowsCast({ model, opportunity }) {
   };
 }
 
+// The empty-tile Arrows placebo (fourteenth comparison, Stage 1,
+// docs/EDGER_ARROWS_TRAINING_COMPARISON.md). Among the legal Arrows tiles
+// whose cast would hit no enemy troop and no living enemy tower, by the
+// engine's rule (an entity is hit when its centre lies within the radius),
+// with troops at the positions forecast for the impact
+// (createImpactForecaster): the tile farthest from the nearest enemy troop
+// or tower, ties to the lowest placement index. Decision-time information
+// only. Throws when no legal tile is empty.
+export function chooseEmptyArrowsTile({ engine, actor, legalActions, forecaster }) {
+  const enemy = actor === "blue" ? "red" : "blue";
+  const radiusSquared = ARROWS_CONFIG.radius_tiles * ARROWS_CONFIG.radius_tiles;
+  const tiles = legalActions.filter((action) => action.cardId === "arrows");
+  if (tiles.length === 0) {
+    throw new Error("no empty Arrows tile: Arrows is not legal");
+  }
+  const troops = forecaster.troopsAfter(engine, enemy, spellImpactSteps(engine.state, actor, "arrows", tiles[0]));
+  const towers = engine.state.entities.filter((entity) =>
+    entity.team === enemy && entity.entity_type === "tower" && entity.hp > 0);
+  const targets = [...troops, ...towers].map((entity) => ({ x: entity.x, y: entity.y }));
+  let best = null;
+  let emptyTiles = 0;
+  for (const tile of tiles) {
+    let nearestSquared = Infinity;
+    for (const target of targets) {
+      const dx = target.x - tile.x;
+      const dy = target.y - tile.y;
+      nearestSquared = Math.min(nearestSquared, dx * dx + dy * dy);
+    }
+    if (nearestSquared <= radiusSquared) {
+      continue;
+    }
+    emptyTiles += 1;
+    const placementIndex = encodeEdgerV2Action({ actor, action: tile }).placement_index;
+    if (best === null || nearestSquared > best.nearestSquared ||
+        (nearestSquared === best.nearestSquared && placementIndex < best.placement_index)) {
+      best = { tile: { x: tile.x, y: tile.y }, placement_index: placementIndex, nearestSquared };
+    }
+  }
+  if (best === null) {
+    throw new Error(`no empty Arrows tile among ${tiles.length} legal tiles`);
+  }
+  return {
+    tile: best.tile,
+    placement_index: best.placement_index,
+    nearest_distance: Math.sqrt(best.nearestSquared),
+    empty_tiles: emptyTiles,
+    legal_tiles: tiles.length,
+  };
+}
+
+// The placebo decision at a branch: Arrows at the empty tile with the
+// recorded delay of the real cast. The delay is recomputed from the delay
+// head for Arrows at the model's own tile (decideForcedArrowsCast) and must
+// equal the recorded one; the same delay index is then kept, so only the
+// tile differs from the real cast.
+export function decidePlaceboArrowsCast({ model, engine, opportunity, legalActions, forecaster, delayTicks }) {
+  const cast = decideForcedArrowsCast({ model, opportunity });
+  if (cast.delayTicks !== delayTicks) {
+    throw new Error(`placebo delay differs: the delay head gives ${cast.delayTicks} ticks, the recorded cast used ${delayTicks}`);
+  }
+  const empty = chooseEmptyArrowsTile({ engine, actor: opportunity.actor, legalActions, forecaster });
+  const decoded = decodeEdgerV2Action({
+    actor: opportunity.actor,
+    cardIndex: ARROWS_CARD_INDEX,
+    placementIndex: empty.placement_index,
+    delayIndex: cast.indices.delay_index,
+  });
+  if (decoded.action.x !== empty.tile.x || decoded.action.y !== empty.tile.y || decoded.delayTicks !== delayTicks) {
+    throw new Error("the placebo decision does not decode to the empty tile and the recorded delay");
+  }
+  return {
+    ...cast,
+    action: decoded.action,
+    indices: { ...cast.indices, placement_index: empty.placement_index },
+    empty,
+  };
+}
+
 function emptyFireballAim() {
   return Object.fromEntries(FIREBALL_OPPORTUNITY_CATEGORIES.map((category) =>
     [category, { rows: 0, fireball_rows: 0, capture_rows: 0 }]));
@@ -772,7 +852,10 @@ export function actionStreamHash(actions) {
 // - `forcedArrows` ({ decision_index, tick, tile, forecast_value }): replace
 //   exactly that decision with decideForcedArrowsCast and record the cast's
 //   impact. The decision must still qualify with the same tile and forecast,
-//   or the branch has diverged.
+//   or the branch has diverged. With `placebo: { delay_ticks }` (fourteenth
+//   comparison, Stage 1) the decision is decidePlaceboArrowsCast instead:
+//   Arrows at the empty tile with the real cast's recorded delay, and the
+//   record also says whether the cast hit anything.
 export function runEdgerV2CadenceMatch({
   seed,
   candidateActor,
@@ -905,6 +988,9 @@ export function runEdgerV2CadenceMatch({
     forcedArrowsRecord.resolved = true;
     forcedArrowsRecord.impact = { tick: event.tick, ...impact };
     forcedArrowsRecord.good = impact.troop_value >= CARD_STATS.arrows.cost;
+    if (forcedArrowsRecord.placebo) {
+      forcedArrowsRecord.hit = impact.troops_hit > 0 || impact.tower_damage > 0;
+    }
   };
   // Descriptive playstyle diagnostics; the tracker only reads engine state.
   const playstyle = createPlaystyleTracker(candidateActor, punisher || spellTrade || forcedArrows
@@ -954,7 +1040,12 @@ export function runEdgerV2CadenceMatch({
         arrowsBranch.actor = candidateActor;
       }
       const decision = forceArrowsHere
-        ? decideForcedArrowsCast({ model, opportunity: arrowsBranch })
+        ? forcedArrows.placebo
+          ? decidePlaceboArrowsCast({
+              model, engine, opportunity: arrowsBranch, legalActions, forecaster: arrowsForecaster,
+              delayTicks: forcedArrows.placebo.delay_ticks,
+            })
+          : decideForcedArrowsCast({ model, opportunity: arrowsBranch })
         : forceHere
         ? decideForcedFireballCapture({
             model,
@@ -1023,6 +1114,19 @@ export function runEdgerV2CadenceMatch({
           impact: null,
           good: false,
         };
+        if (forcedArrows.placebo) {
+          // `tile` stays the model's own tile (the real cast's); the placebo
+          // lands at `placebo_tile`.
+          Object.assign(forcedArrowsRecord, {
+            placebo: true,
+            placebo_tile: decision.empty.tile,
+            placebo_placement_index: decision.empty.placement_index,
+            nearest_distance: decision.empty.nearest_distance,
+            empty_tiles: decision.empty.empty_tiles,
+            legal_tiles: decision.empty.legal_tiles,
+            hit: false,
+          });
+        }
         forcedArrowsPending = true;
       }
       if (forceHere) {
