@@ -5,8 +5,10 @@
 them. December 15: the code (`b77830e`), diagnostics v3, the reproduction of
 c3, the pre-screen check, the seed ledger, the analysis dry run and the
 runner checks are done, but the dose screen found no weight that meets its
-rule, so the comparison was not frozen or run and returns to the owner
-([screen](#dose-screen-result-december-15-2026)).** Nothing in the
+rule, so the comparison was not frozen or run and returned to the owner
+([screen](#dose-screen-result-december-15-2026)). December 19: the owner
+closed it at the screen
+([decision](#owner-decision-on-december-19-2026)).** Nothing in the
 comparison's population was trained. c3 stays live, and every model
 this comparison trains is experimental and not promotable. This is the next
 step of `progress.md` Next Task 2 (improve c3 from the owner's November 28
@@ -608,7 +610,38 @@ changed the sampled rollouts more than the deterministic child's play. The
 entropy bonus came out as Arrows spam; the value term at w = 1 came out as
 the same few good casts, almost never chosen by argmax.
 
+## Owner decision on December 19, 2026
+
+The owner accepted the recommendation of the exploratory Arrows review
+(`~/edge_royale-runs/20261219-arrows-review.noindex/README.md`). That review
+replayed the 4,800 games of c3 and the w = 1 children with every hash
+matching. It found that the models usually have a profitable Arrows tile and
+choose PASS or a troop instead.
+
+1. **The twelfth comparison is closed at its screen.** There is no further
+   weight tuning, and the stopping rule stands as run.
+2. **c3 stays live.** The signed spell trade reward stays opt-in and off by
+   default. `CV`'s runner and analysis stay unfrozen and unlaunched.
+3. **The 36 pairs are preserved:** BC seeds 20260830–20260865 and plans
+   r66–r101, with plans and ledger in `CV`. They stay untrained until there
+   is evidence that the behaviour is worth teaching.
+4. **Next is design work only** on an evaluation-only test of whether casting
+   a profitable Arrows changes match results
+   ([design](EDGER_ARROWS_BRANCH_EVALUATION.md)). It needed the owner's
+   approval before any implementation or run. The owner approved it the same
+   day. It ran as the thirteenth comparison, and the label was "cast better"
+   ([result](EDGER_ARROWS_BRANCH_EVALUATION.md#result-december-19-2026)).
+   The 36 pairs are still untrained.
+5. **Not pursued now:**
+   - combining the entropy and value terms;
+   - runtime sampling;
+   - handcrafted spell overrides;
+   - relaxing the screen.
+
 ## Validation
+
+December 19, 2026 (the owner's decision): docs only. No code changed and no
+games were run.
 
 December 15, 2026 (implementation, pre-freeze checks and the dose screen):
 - `PYTHON=/usr/local/bin/python3 npm test` passed 329/329 on `b77830e`'s

@@ -46,6 +46,7 @@ import {
   v1PotentialForActor,
 } from "./edger-reward-core.mjs";
 import {
+  bestSpellCast,
   createPlaystyleTracker,
   finishPlaystyle,
   playstyleAfterStep,
@@ -66,6 +67,7 @@ import {
   emptyStackPunisherStats,
   parsePunishVariant,
   selectStackPunisherCast,
+  spellImpactSteps,
   stackPunisherBase,
   stackPunisherBaseActions,
 } from "./edger-stack-punisher.mjs";
@@ -465,6 +467,87 @@ export function forcedFireballImpact({ forced, event, entities }) {
   };
 }
 
+// Arrows trade-value branches (thirteenth comparison,
+// docs/EDGER_ARROWS_BRANCH_EVALUATION.md). Evaluation only.
+export const ARROWS_CARD_INDEX = EDGER_V2_CARD_ACTIONS.indexOf("arrows");
+// The forecast enemy troop value, in elixir, at the model's own Arrows tile
+// that makes a decision an opportunity (owner, December 19, 2026).
+export const ARROWS_OPPORTUNITY_MIN_VALUE = 4;
+
+// The model's own Arrows tile at a decision where Arrows is legal: the legal
+// tile its placement head ranks highest given Arrows (first strictly greater
+// logit, so the lowest index on ties, as at runtime). Its forecast value is
+// the enemy troop value a cast there removes at impact if nobody acts in
+// between (createImpactForecaster; the playstyle value rule). Decision-time
+// information only. Null when Arrows is not legal.
+export function arrowsOwnTileForecast({ model, engine, actor, legalActions, forecaster, observation = null }) {
+  const masks = buildEdgerV2LegalMasks({ actor, legalActions, selectedCardIndex: ARROWS_CARD_INDEX });
+  if (!masks.card[ARROWS_CARD_INDEX]) {
+    return null;
+  }
+  const resolvedObservation = observation ?? buildEdgerV2Observation({ engine, actor });
+  const encodedState = encodeEdgerV2PolicyState({ model, observation: resolvedObservation });
+  const placementLogits = computeEdgerV2PlacementLogits({
+    model,
+    encodedState,
+    cardIndex: ARROWS_CARD_INDEX,
+    mask: masks.placement,
+  });
+  const placementIndex = maskedArgmax(placementLogits, masks.placement);
+  const { action } = decodeEdgerV2Action({ actor, cardIndex: ARROWS_CARD_INDEX, placementIndex, delayIndex: 0 });
+  if (!legalActions.some((candidate) =>
+    candidate.cardId === "arrows" && candidate.x === action.x && candidate.y === action.y)) {
+    throw new Error("the model's own Arrows tile is not a legal action");
+  }
+  const impactSteps = spellImpactSteps(engine.state, actor, "arrows", action);
+  const troops = forecaster.troopsAfter(engine, actor === "blue" ? "red" : "blue", impactSteps);
+  const forecastValue = bestSpellCast(troops, CARD_STATS.arrows, [action]).value;
+  return {
+    observation: resolvedObservation,
+    encodedState,
+    masks,
+    placementLogits,
+    placement_index: placementIndex,
+    tile: { x: action.x, y: action.y },
+    impact_steps: impactSteps,
+    forecast_value: forecastValue,
+    qualifies: forecastValue >= ARROWS_OPPORTUNITY_MIN_VALUE,
+  };
+}
+
+// The forced decision of an Arrows branch: Arrows at the model's own tile
+// (arrowsOwnTileForecast), with the delay its own delay head picks for
+// Arrows there. Deterministic; the same shape as decideEdgerV2WithCadence
+// under the learned cadence.
+export function decideForcedArrowsCast({ model, opportunity }) {
+  const { encodedState, masks } = opportunity;
+  const cardLogits = computeEdgerV2CardLogits({ model, encodedState, mask: masks.card });
+  const placementIndex = opportunity.placement_index;
+  const delayLogits = computeEdgerV2DelayLogits({
+    model,
+    encodedState,
+    cardIndex: ARROWS_CARD_INDEX,
+    placementIndex,
+    mask: masks.delay,
+  });
+  const delayIndex = maskedArgmax(delayLogits, masks.delay);
+  const decoded = decodeEdgerV2Action({ actor: opportunity.actor, cardIndex: ARROWS_CARD_INDEX, placementIndex, delayIndex });
+  if (decoded.action.x !== opportunity.tile.x || decoded.action.y !== opportunity.tile.y) {
+    throw new Error("forced Arrows tile is not the model's own tile");
+  }
+  return {
+    action: decoded.action,
+    delayTicks: decoded.delayTicks,
+    indices: { card_index: ARROWS_CARD_INDEX, placement_index: placementIndex, delay_index: delayIndex },
+    observation: opportunity.observation,
+    cardMask: masks.card,
+    placementMask: masks.placement,
+    delayMask: masks.delay,
+    logits: { card: cardLogits, placement: opportunity.placementLogits, delay: delayLogits },
+    logProbabilities: null,
+  };
+}
+
 function emptyFireballAim() {
   return Object.fromEntries(FIREBALL_OPPORTUNITY_CATEGORIES.map((category) =>
     [category, { rows: 0, fireball_rows: 0, capture_rows: 0 }]));
@@ -680,6 +763,16 @@ export function actionStreamHash(actions) {
 // - `recordFireballAim`: per class, the candidate's opportunity decisions,
 //   those that chose Fireball and those whose Fireball captured, plus the
 //   decisions where the learner's globals rule disagrees with the engine rule.
+//
+// Arrows diagnostics (thirteenth comparison), off by default and absent from
+// the result unless requested; deterministic learned-cadence games only:
+// - `arrowsOpportunityLog`: the candidate's first decision where its own
+//   Arrows tile is forecast at ARROWS_OPPORTUNITY_MIN_VALUE or more
+//   (arrowsOwnTileForecast), its own choice there and the Arrows probability.
+// - `forcedArrows` ({ decision_index, tick, tile, forecast_value }): replace
+//   exactly that decision with decideForcedArrowsCast and record the cast's
+//   impact. The decision must still qualify with the same tile and forecast,
+//   or the branch has diverged.
 export function runEdgerV2CadenceMatch({
   seed,
   candidateActor,
@@ -700,6 +793,8 @@ export function runEdgerV2CadenceMatch({
   forcedFireball = null,
   recordFireballAim = false,
   spellTradeWeight = 0,
+  arrowsOpportunityLog = false,
+  forcedArrows = null,
 }) {
   assertCadence(cadence);
   assertRewardVersion(rewardVersion);
@@ -715,6 +810,16 @@ export function runEdgerV2CadenceMatch({
   if (forcedFireball && (mode !== "deterministic" || cadence !== EDGER_V2_CADENCES.LEARNED)) {
     throw new Error("forced Fireball branches replay deterministic learned-cadence games");
   }
+  if ((arrowsOpportunityLog || forcedArrows) && (mode !== "deterministic" || cadence !== EDGER_V2_CADENCES.LEARNED)) {
+    throw new Error("Arrows branches replay deterministic learned-cadence games");
+  }
+  if (forcedArrows && forcedFireball) {
+    throw new Error("a branch forces one decision: Arrows or Fireball, not both");
+  }
+  const arrowsForecaster = arrowsOpportunityLog || forcedArrows ? createImpactForecaster() : null;
+  let firstArrows = null;
+  let forcedArrowsRecord = null;
+  let forcedArrowsPending = false;
   const classifyDecisions = fireballOpportunityLog || forcedFireball !== null || recordFireballAim;
   const firstOpportunities = { lethal: null, cluster: null };
   const fireballAim = recordFireballAim ? { classes: emptyFireballAim(), global_class_mismatches: 0 } : null;
@@ -793,8 +898,16 @@ export function runEdgerV2CadenceMatch({
     cast.troop_value = impact.troop_value;
     cast.tower_damage = impact.tower_damage;
   };
+  const recordForcedArrowsImpact = (event, impact) => {
+    if (forcedArrowsRecord?.effect_id !== event.effect_id || forcedArrowsRecord.impact !== null) {
+      return;
+    }
+    forcedArrowsRecord.resolved = true;
+    forcedArrowsRecord.impact = { tick: event.tick, ...impact };
+    forcedArrowsRecord.good = impact.troop_value >= CARD_STATS.arrows.cost;
+  };
   // Descriptive playstyle diagnostics; the tracker only reads engine state.
-  const playstyle = createPlaystyleTracker(candidateActor, punisher || spellTrade
+  const playstyle = createPlaystyleTracker(candidateActor, punisher || spellTrade || forcedArrows
     ? {
         onSpellImpact: (event, impact) => {
           if (punisher) {
@@ -802,6 +915,9 @@ export function runEdgerV2CadenceMatch({
           }
           if (spellTrade) {
             recordSpellTradeImpact(event, impact);
+          }
+          if (forcedArrows) {
+            recordForcedArrowsImpact(event, impact);
           }
         },
       }
@@ -823,8 +939,23 @@ export function runEdgerV2CadenceMatch({
       if (forceHere && category !== forcedFireball.category) {
         throw new Error(`forced branch diverged: decision ${decisionIndex} is ${category}, not ${forcedFireball.category}`);
       }
+      const forceArrowsHere = forcedArrows !== null && decisionIndex === forcedArrows.decision_index;
       const started = performance.now();
-      const decision = forceHere
+      let arrowsBranch = null;
+      if (forceArrowsHere) {
+        arrowsBranch = arrowsOwnTileForecast({
+          model, engine, actor: candidateActor, legalActions, forecaster: arrowsForecaster,
+        });
+        if (!arrowsBranch?.qualifies || tick !== forcedArrows.tick ||
+            arrowsBranch.tile.x !== forcedArrows.tile.x || arrowsBranch.tile.y !== forcedArrows.tile.y ||
+            Math.abs(arrowsBranch.forecast_value - forcedArrows.forecast_value) > 1e-9) {
+          throw new Error(`forced Arrows branch diverged at decision ${decisionIndex} (tick ${tick})`);
+        }
+        arrowsBranch.actor = candidateActor;
+      }
+      const decision = forceArrowsHere
+        ? decideForcedArrowsCast({ model, opportunity: arrowsBranch })
+        : forceHere
         ? decideForcedFireballCapture({
             model,
             engine,
@@ -849,6 +980,50 @@ export function runEdgerV2CadenceMatch({
           own_card: EDGER_V2_CARD_ACTIONS[decision.indices.card_index],
           own_captures: capturesFireballOpportunity(engine, candidateActor, decision.action, category),
         };
+      }
+      if (arrowsOpportunityLog && firstArrows === null) {
+        const own = arrowsOwnTileForecast({
+          model, engine, actor: candidateActor, legalActions, forecaster: arrowsForecaster,
+          observation: decision.observation,
+        });
+        if (own?.qualifies) {
+          const ownCard = EDGER_V2_CARD_ACTIONS[decision.indices.card_index];
+          if (ownCard === "arrows" && (decision.action.x !== own.tile.x || decision.action.y !== own.tile.y)) {
+            throw new Error(`decision ${decisionIndex} cast Arrows away from the model's own tile`);
+          }
+          firstArrows = {
+            decision_index: decisionIndex,
+            tick,
+            overtime: Boolean(engine.state.isOvertime),
+            tile: own.tile,
+            impact_steps: own.impact_steps,
+            forecast_value: own.forecast_value,
+            own_card: ownCard,
+            own_action: decision.action,
+            own_delay_ticks: decision.delayTicks,
+            own_cast: ownCard === "arrows",
+            arrows_probability: Math.exp(maskedLogSoftmax(decision.logits.card, decision.cardMask)[ARROWS_CARD_INDEX]),
+          };
+        }
+      }
+      if (forceArrowsHere) {
+        forcedArrowsRecord = {
+          decision_index: decisionIndex,
+          tick,
+          overtime: Boolean(engine.state.isOvertime),
+          action: decision.action,
+          delay_ticks: decision.delayTicks,
+          tile: arrowsBranch.tile,
+          impact_steps: arrowsBranch.impact_steps,
+          forecast_value: arrowsBranch.forecast_value,
+          cast_played: false,
+          effect_id: null,
+          resolve_tick: null,
+          resolved: false,
+          impact: null,
+          good: false,
+        };
+        forcedArrowsPending = true;
       }
       if (forceHere) {
         const intended = intendedFireballTargets(engine, candidateActor, decision.action, category);
@@ -1086,6 +1261,27 @@ export function runEdgerV2CadenceMatch({
       spellTrade.casts.push(cast);
       spellTrade.pending = null;
     }
+    if (forcedArrowsPending) {
+      // Bind the forced cast to its effect before any impact is counted.
+      const events = engine.state.replay.events;
+      for (let index = eventsBeforeStep; index < events.length; index += 1) {
+        const event = events[index];
+        if (event.type === "card_played" && event.actor === candidateActor && event.tick === forcedArrowsRecord.tick &&
+            event.card_id === "arrows") {
+          if (event.resolve_tick !== forcedArrowsRecord.tick + forcedArrowsRecord.impact_steps) {
+            throw new Error(`forced Arrows forecast its impact at tick ${forcedArrowsRecord.tick + forcedArrowsRecord.impact_steps}, ` +
+              `but the engine resolves it at tick ${event.resolve_tick}`);
+          }
+          forcedArrowsRecord.cast_played = true;
+          forcedArrowsRecord.effect_id = event.effect_id;
+          forcedArrowsRecord.resolve_tick = event.resolve_tick;
+        }
+      }
+      if (!forcedArrowsRecord.cast_played) {
+        throw new Error(`the engine refused the forced Arrows at tick ${forcedArrowsRecord.tick}`);
+      }
+      forcedArrowsPending = false;
+    }
     playstyleAfterStep(playstyle, engine);
     if (forced) {
       const events = engine.state.replay.events;
@@ -1180,6 +1376,8 @@ export function runEdgerV2CadenceMatch({
     ...(fireballOpportunityLog ? { fireball_opportunities: firstOpportunities } : {}),
     ...(forcedFireball ? { forced_fireball: forced } : {}),
     ...(fireballAim ? { fireball_aim: fireballAim } : {}),
+    ...(arrowsOpportunityLog ? { arrows_opportunity: firstArrows } : {}),
+    ...(forcedArrows ? { forced_arrows: forcedArrowsRecord } : {}),
     ...(spellTrade ? { spell_trade: spellTradeRecord({ weight: spellTradeWeight, casts: spellTrade.casts }) } : {}),
     rows: recordRows ? rows : null,
     probes: probeStride > 0 ? probes : null,

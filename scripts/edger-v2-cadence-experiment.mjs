@@ -1292,7 +1292,7 @@ async function commandEvaluate(args) {
 // start. Evaluation only: no learner, no promotion use.
 export const FIREBALL_BRANCH_SCHEMA = "edger_v2_fireball_branch_v1";
 
-export function fireballBranchSpecs({ evaluations, modelPath }) {
+export function fireballBranchSpecs({ evaluations, modelPath, kind = "fireball-branch", extra = {} }) {
   const specs = [];
   for (const evaluation of evaluations) {
     for (const result of [...evaluation.results].sort((left, right) => left.spec_id - right.spec_id)) {
@@ -1300,7 +1300,7 @@ export function fireballBranchSpecs({ evaluations, modelPath }) {
         spec_id: specs.length,
         match_index: specs.length,
         pair_id: `${evaluation.opponent}-${result.pair_id}`,
-        kind: "fireball-branch",
+        kind,
         seed: result.seed,
         candidate_actor: result.candidate_actor,
         model_path: path.resolve(modelPath),
@@ -1309,6 +1309,7 @@ export function fireballBranchSpecs({ evaluations, modelPath }) {
         expected_action_stream_hash: result.action_stream_hash,
         expected_final_state_hash: result.final_state_hash,
         expected_candidate_point: result.candidate_point,
+        ...extra,
       });
     }
   }
@@ -1373,6 +1374,89 @@ async function commandFireballBranch(args) {
     identity: { games: games.length, reproduced: games.length - identityFailures.length, failures: identityFailures },
     wall_seconds: (Date.now() - started) / 1000,
     classes: identityFailures.length === 0 ? summarizeFireballBranches(games) : null,
+    games,
+  };
+  writeJson(required(args, "out"), report);
+  if (identityFailures.length > 0) {
+    throw new Error(`${identityFailures.length} unforced games did not reproduce their recorded hashes`);
+  }
+}
+
+// Arrows trade-value branches (thirteenth comparison,
+// docs/EDGER_ARROWS_BRANCH_EVALUATION.md). The same replay as
+// fireball-branch: each unforced game must reproduce its recorded hashes and
+// point; then the first decision where the model's own Arrows tile is
+// forecast at 4 elixir or more, unless the model cast Arrows there itself,
+// is replaced by Arrows at that tile with the model's own delay, and the game
+// is replayed from the start. --own-only logs the opportunities without any
+// forced game. Evaluation only: no learner, no promotion use.
+export const ARROWS_BRANCH_SCHEMA = "edger_v2_arrows_branch_v1";
+
+function meanOrNull(values) {
+  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+}
+
+export function summarizeArrowsBranches(games) {
+  const opportunities = games.filter((game) => game.opportunity !== null);
+  const branched = games.filter((game) => game.branched);
+  const deltas = branched.map((game) => game.forced.delta);
+  const replaced = (filter) => branched.filter((game) => filter(game.opportunity.own_card));
+  return {
+    games: games.length,
+    games_with_opportunity: opportunities.length,
+    own_casts: opportunities.filter((game) => game.opportunity.own_cast).length,
+    branched: branched.length,
+    resolved: branched.filter((game) => game.forced.cast.resolved).length,
+    good: branched.filter((game) => game.forced.cast.good).length,
+    illegal_attempts: games.reduce((sum, game) =>
+      sum + game.own.illegal_attempts + (game.forced?.illegal_attempts ?? 0), 0),
+    delta_sum: deltas.reduce((sum, value) => sum + value, 0),
+    delta_mean_given_branch: meanOrNull(deltas),
+    // Every game counts; games without a branch add 0.
+    delta_mean_full_suite: games.length ? deltas.reduce((sum, value) => sum + value, 0) / games.length : null,
+    delta_mean_replaced_pass: meanOrNull(replaced((card) => card === "PASS").map((game) => game.forced.delta)),
+    delta_mean_replaced_troop: meanOrNull(replaced((card) => card !== "PASS").map((game) => game.forced.delta)),
+    replaced_own_cards: branched.reduce((counts, game) => {
+      counts[game.opportunity.own_card] = (counts[game.opportunity.own_card] ?? 0) + 1;
+      return counts;
+    }, {}),
+  };
+}
+
+async function commandArrowsBranch(args) {
+  const modelPath = path.resolve(required(args, "model"));
+  const modelSha256 = sha256File(modelPath);
+  const files = asList(required(args, "evaluations")).map((file) => path.resolve(file));
+  const evaluations = files.map((file) => JSON.parse(fs.readFileSync(file, "utf8")));
+  evaluations.forEach((evaluation, index) => {
+    if (evaluation.schema_version !== "edger_v2_cadence_evaluation_v1" || evaluation.model_sha256 !== modelSha256 ||
+        evaluation.cadence !== EDGER_V2_CADENCES.LEARNED || evaluation.deterministic_choices !== true ||
+        evaluation.opponent_model || evaluation.punish_margin !== undefined) {
+      throw new Error(`${files[index]} is not a deterministic learned-cadence bot evaluation of this model`);
+    }
+  });
+  const ownOnly = args["own-only"] === true;
+  const specs = fireballBranchSpecs({
+    evaluations, modelPath, kind: "arrows-branch", extra: ownOnly ? { own_only: true } : {},
+  });
+  const started = Date.now();
+  const games = await runCadenceSpecs(specs, {
+    workers: Number(args.workers ?? 7),
+    onResult: progress(`${args.label ?? "arrows-branch"}`),
+  });
+  const identityFailures = games.filter((game) => !game.identity).map((game) => game.spec_id);
+  const report = {
+    schema_version: ARROWS_BRANCH_SCHEMA,
+    label: args.label ?? null,
+    own_only: ownOnly,
+    model: modelPath,
+    model_sha256: modelSha256,
+    evaluations: files.map((file, index) => ({
+      path: file, sha256: sha256File(file), opponent: evaluations[index].opponent, games: evaluations[index].results.length,
+    })),
+    identity: { games: games.length, reproduced: games.length - identityFailures.length, failures: identityFailures },
+    wall_seconds: (Date.now() - started) / 1000,
+    summary: identityFailures.length === 0 ? summarizeArrowsBranches(games) : null,
     games,
   };
   writeJson(required(args, "out"), report);
@@ -2825,6 +2909,7 @@ const COMMANDS = {
   "selection-seeds": commandSelectionSeeds,
   evaluate: commandEvaluate,
   "fireball-branch": commandFireballBranch,
+  "arrows-branch": commandArrowsBranch,
   probe: commandProbe,
   collect: commandCollect,
   "train-arm": commandTrainArm,

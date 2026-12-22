@@ -93,9 +93,69 @@ export function runFireballBranchSpec(spec) {
   return output;
 }
 
+// One game of an Arrows branch set (thirteenth comparison,
+// docs/EDGER_ARROWS_BRANCH_EVALUATION.md): the unforced game, which must
+// reproduce its recorded hashes and point, then, unless the spec is own-only
+// or the model already cast there, one forced game at the first decision
+// where its own Arrows tile is forecast at 4 elixir or more.
+export function runArrowsBranchSpec(spec) {
+  const wallStarted = performance.now();
+  const model = loadModel(spec.model_path);
+  const game = {
+    seed: spec.seed,
+    candidateActor: spec.candidate_actor,
+    model,
+    cadence: spec.cadence,
+    opponentBotId: spec.opponent,
+    edgerBotModel: EDGER_RETIRED_V1_MODEL,
+  };
+  const own = runEdgerV2CadenceMatch({ ...game, arrowsOpportunityLog: true });
+  const opportunity = own.arrows_opportunity;
+  const output = {
+    spec_id: spec.spec_id,
+    pair_id: spec.pair_id,
+    match_index: spec.match_index ?? null,
+    seed: spec.seed,
+    candidate_actor: spec.candidate_actor,
+    opponent: spec.opponent,
+    own: { ...matchSummary(own), illegal_attempts: own.stats.illegal_attempts },
+    identity: own.action_stream_hash === spec.expected_action_stream_hash &&
+      own.final_state_hash === spec.expected_final_state_hash &&
+      own.candidate_point === spec.expected_candidate_point,
+    opportunity,
+    branched: false,
+  };
+  if (output.identity && opportunity !== null && !opportunity.own_cast && spec.own_only !== true) {
+    const branch = runEdgerV2CadenceMatch({
+      ...game,
+      forcedArrows: {
+        decision_index: opportunity.decision_index,
+        tick: opportunity.tick,
+        tile: opportunity.tile,
+        forecast_value: opportunity.forecast_value,
+      },
+    });
+    if (!branch.forced_arrows?.cast_played) {
+      throw new Error(`forced Arrows decision ${opportunity.decision_index} was never played`);
+    }
+    output.branched = true;
+    output.forced = {
+      ...matchSummary(branch),
+      illegal_attempts: branch.stats.illegal_attempts,
+      cast: branch.forced_arrows,
+      delta: branch.candidate_point - own.candidate_point,
+    };
+  }
+  output.wall_seconds = (performance.now() - wallStarted) / 1000;
+  return output;
+}
+
 export function runCadenceSpec(spec) {
   if (spec.kind === "fireball-branch") {
     return runFireballBranchSpec(spec);
+  }
+  if (spec.kind === "arrows-branch") {
+    return runArrowsBranchSpec(spec);
   }
   const wallStarted = performance.now();
   const model = loadModel(spec.model_path);
