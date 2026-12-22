@@ -923,6 +923,204 @@ class CadenceLearnerTests(unittest.TestCase):
                         cadence.run_train_iteration(SimpleNamespace(**dict(
                             arguments, out=str(root / "y.pt"), collection=collection(name, episode_set, **fields))))
 
+    # Fourteenth comparison, Stage 2: counterfactual Arrows rows.
+    def _arrows_branch_episode(self, seed: int, row: int = 17, delta_g: float = 0.4) -> tuple[dict, dict]:
+        """A learned-cadence episode whose row `row` has Arrows legal and another
+        card sampled, and its branched record with ΔG = delta_g."""
+        episode, _ = self._card_choice_episode(seed)
+        arrows = cadence.ARROWS_CARD_INDEX
+        episode["card_mask"][row, :] = 1
+        if int(episode["card_index"][row]) == arrows:
+            episode["card_index"][row] = 2
+        g_own = float(episode["discounted_return"][row])
+        record = {
+            "branched": True, "card_index": arrows, "decision_index": row, "tick": int(episode["tick"][row]),
+            "g_own": g_own, "g_cast": g_own + delta_g, "delta_g": (g_own + delta_g) - g_own,
+        }
+        return episode, record
+
+    def test_a_zero_delta_counterfactual_row_is_the_earlier_update(self) -> None:
+        episode, record = self._arrows_branch_episode(141, delta_g=0.0)
+        plain, plain_model = self._update(episode)
+        zero, zero_model = self._update(episode, arrows_branch=record)
+        self.assertEqual(zero["gradient_norm"], plain["gradient_norm"])
+        for (name, left), (_, right) in zip(plain_model.named_parameters(), zero_model.named_parameters()):
+            self.assertTrue(torch.equal(left, right), name)
+        self.assertNotIn("arrows_branch", plain)
+        self.assertEqual(zero["arrows_branch"]["delta_g"], 0.0)
+        self.assertEqual(set(zero["gradient_decomposition"]["group_norms"]),
+                         {"policy", "value", "entropy", "arrows_branch"})
+
+    def test_the_counterfactual_row_adds_minus_delta_g_log_pi_arrows_over_count(self) -> None:
+        delta = 0.37
+        for row in (3, 17, 40):  # rows in the first, second and third microbatch of 16
+            episode, record = self._arrows_branch_episode(143, row=row, delta_g=delta)
+            update, _ = self._update(episode, arrows_branch=record)
+            decomposition = update["gradient_decomposition"]
+            self.assertLess(decomposition["relative_residual"], 1e-5)
+            # By hand on the pre-update weights: -ΔG * log pi_card(Arrows | s_k) / rows.
+            fresh = seeded_policy()
+            batch = cadence.episode_batch(episode, row, row + 1, VOCAB["edger"])
+            card = training.forward_batch(fresh, batch)["card"][0]
+            legal = batch.card_mask[0]
+            log_pi = card[cadence.ARROWS_CARD_INDEX] - torch.logsumexp(card[legal], dim=0)
+            self.assertTrue(math.isclose(update["arrows_branch"]["arrows_log_probability"], float(log_pi.detach()),
+                                         rel_tol=1e-5, abs_tol=1e-6), row)
+            term = -delta * log_pi / episode["rows"]
+            self.assertTrue(math.isclose(update["arrows_branch"]["loss_term"], float(term.detach()), rel_tol=1e-5), row)
+            grads = torch.autograd.grad(term, list(fresh.parameters()), allow_unused=True)
+            expected = cadence.grouped_l2([(name, grad) for (name, _), grad in zip(fresh.named_parameters(), grads)])
+            measured = decomposition["group_norms"]["arrows_branch"]
+            for group in ("card", "trunk"):
+                self.assertGreater(expected[group], 0.0, group)
+                self.assertTrue(math.isclose(measured[group], expected[group], rel_tol=1e-4), (row, group))
+            # The card head's log-probability only: no placement, delay or value gradient.
+            for group in ("placement", "delay", "value"):
+                self.assertEqual(measured[group], 0.0, (row, group))
+            # The other terms are those of the update without the row.
+            plain, _ = self._update(episode)
+            for component in ("policy", "value", "entropy"):
+                for group, value in plain["gradient_decomposition"]["group_norms"][component].items():
+                    self.assertTrue(math.isclose(
+                        decomposition["group_norms"][component][group], value, rel_tol=1e-6, abs_tol=1e-12),
+                        (row, component, group))
+
+    def test_the_counterfactual_row_moves_arrows_with_the_sign_of_delta_g(self) -> None:
+        def arrows_after(delta: float) -> float:
+            episode, record = self._arrows_branch_episode(147, delta_g=delta)
+            model = seeded_policy()
+            optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
+            for _ in range(3):
+                cadence.train_cadence_episode(
+                    model, episode, optimizer, delay_mode="learned", stratum=VOCAB["edger"], batch_size=16,
+                    value_loss_weight=0.5, entropy_bonus=0.001, arrows_branch=record,
+                )
+            batch = cadence.episode_batch(episode, 17, 18, VOCAB["edger"])
+            with torch.no_grad():
+                card = training.forward_batch(model, batch)["card"][0]
+            return float(torch.softmax(card, dim=0)[cadence.ARROWS_CARD_INDEX])
+
+        self.assertGreater(arrows_after(5.0), arrows_after(0.0))
+        self.assertLess(arrows_after(-5.0), arrows_after(0.0))
+
+    def test_a_counterfactual_record_must_match_its_episode(self) -> None:
+        episode, record = self._arrows_branch_episode(149)
+        cases = [
+            ({"tick": record["tick"] + 1}, "is at tick"),
+            ({"decision_index": episode["rows"]}, "outside the episode"),
+            ({"decision_index": True}, "outside the episode"),
+            ({"g_own": record["g_own"] + 1e-6}, "not the episode's discounted return"),
+            ({"delta_g": record["delta_g"] + 1e-6}, "not G_cast - G_own"),
+            ({"g_cast": float("nan")}, "non-finite"),
+            ({"branched": False}, "not a branched"),
+            ({"card_index": 8}, "not a branched"),
+        ]
+        for change, message in cases:
+            with self.assertRaisesRegex(ValueError, message):
+                self._update(episode, arrows_branch={**record, **change})
+        sampled = copy.deepcopy(episode)
+        sampled["card_index"][17] = cadence.ARROWS_CARD_INDEX
+        with self.assertRaisesRegex(ValueError, "sampled Arrows"):
+            self._update(sampled, arrows_branch=record)
+        illegal = copy.deepcopy(episode)
+        illegal["card_mask"][17, cadence.ARROWS_CARD_INDEX] = 0
+        with self.assertRaisesRegex(ValueError, "not legal"):
+            self._update(illegal, arrows_branch=record)
+        for loss_mode in ("critic_only", "critic_head"):
+            with self.assertRaisesRegex(ValueError, "no actor loss"):
+                self._update(episode, arrows_branch=record, loss_mode=loss_mode)
+
+    def test_counterfactual_arrows_rows_are_recorded_and_fixed_for_an_arm(self) -> None:
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        def episodes_with(flag: bool) -> dict:
+            built = {}
+            for index in range(2):
+                episode, record = self._arrows_branch_episode(151 + index, delta_g=0.25)
+                header = {**episode["header"], "episode_id": f"ep{index}"}
+                if flag:
+                    # One branched game and one without an opportunity.
+                    header.update(arrows_branch_rows=True, arrows_branch=record if index == 0 else None)
+                episode["header"] = header
+                built[f"ep{index}"] = episode
+            return built
+
+        sets = {"none": episodes_with(False), "rows": episodes_with(True)}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = seeded_policy()
+            training.save_checkpoint(root / "parent.pt", training.checkpoint_payload(
+                model=model, optimizer=torch.optim.Adam(model.parameters(), lr=1e-3), phase="bc", seed=7,
+                manifest_hash="test", dataset_checksum="test", parent_checkpoint=None, vocab=VOCAB, metrics={},
+            ))
+
+            def collection(name: str, episode_set: str, **fields: object) -> str:
+                path = root / f"collection-{name}.json"
+                path.write_text(json.dumps({"episodes": [
+                    {"match_index": index, "header": str(root / episode_set / f"{episode}.json")}
+                    for index, episode in enumerate(sets[episode_set])
+                ], **fields}))
+                return str(path)
+
+            arguments = dict(
+                checkpoint=str(root / "parent.pt"), parent=str(root / "parent.pt"),
+                collection=collection("plan", "none"), delay_mode="learned", arm="test", iteration=0,
+                out=str(root / "plain.pt"), metrics_out=str(root / "plain.json"), learning_rate=1e-3,
+                batch_size=16, value_loss_weight=0.5, entropy_bonus=0.001, loss_mode="full",
+                card_kl_coefficient=0.0, card_kl_rows="all", decompose_every=0, seed=1,
+            )
+            loader = lambda path: copy.deepcopy(sets[Path(path).parent.name][Path(path).stem])
+            with mock.patch.object(cadence, "load_cadence_episode", loader), mock.patch("builtins.print"):
+                cadence.run_train_iteration(SimpleNamespace(**arguments))
+                plain = torch.load(root / "plain.pt", weights_only=False)
+                self.assertNotIn("arrows_branch_rows", plain)
+                self.assertNotIn("arrows_branch", json.loads((root / "plain.json").read_text()))
+                rows = dict(arguments, collection=collection("rows", "rows", arrows_branch_rows=True),
+                            out=str(root / "rows.pt"), metrics_out=str(root / "rows.json"))
+                cadence.run_train_iteration(SimpleNamespace(**rows))
+                saved = torch.load(root / "rows.pt", weights_only=False)
+                metrics = json.loads((root / "rows.json").read_text())
+                for recorded in (saved, saved["metrics"], metrics):
+                    self.assertIs(recorded["arrows_branch_rows"], True)
+                self.assertEqual(metrics["arrows_branch"]["branch_rows"], 1)
+                self.assertEqual(metrics["arrows_branch"]["episodes"], 2)
+                self.assertTrue(math.isclose(metrics["arrows_branch"]["delta_g"]["mean"], 0.25, rel_tol=1e-9))
+                self.assertEqual([("arrows_branch" in update) for update in metrics["updates"]], [True, False])
+                # The added row changes the update.
+                self.assertFalse(all(torch.equal(tensor, saved["model_state"][name])
+                                     for name, tensor in plain["model_state"].items()))
+                # Within an arm the setting cannot appear or vanish.
+                after = dict(rows, checkpoint=str(root / "rows.pt"), iteration=1, out=str(root / "out1.pt"),
+                             metrics_out=str(root / "out1.json"))
+                with self.assertRaisesRegex(ValueError, "counterfactual Arrows rows changed within an arm"):
+                    cadence.run_train_iteration(SimpleNamespace(**dict(after, collection=collection("plan2", "none"))))
+                cadence.run_train_iteration(SimpleNamespace(**after))
+                self.assertIs(torch.load(root / "out1.pt", weights_only=False)["arrows_branch_rows"], True)
+                with self.assertRaisesRegex(ValueError, "counterfactual Arrows rows changed within an arm"):
+                    cadence.run_train_iteration(SimpleNamespace(**dict(
+                        arguments, checkpoint=str(root / "plain.pt"), iteration=1, out=str(root / "x.pt"),
+                        collection=collection("rows2", "rows", arrows_branch_rows=True))))
+                # Mixed collections, invalid records and combinations are refused.
+                for name, episode_set, fields, message in (
+                    ("mixed-a", "none", {"arrows_branch_rows": True}, "rows setting is not the collection's"),
+                    ("mixed-b", "rows", {}, "rows setting is not the collection's"),
+                    ("invalid", "rows", {"arrows_branch_rows": 1}, "invalid arrows_branch_rows"),
+                    ("trade", "rows", {"arrows_branch_rows": True, "spell_trade_weight": 3},
+                     "plan opponents and no spell trade term"),
+                ):
+                    with self.assertRaisesRegex(ValueError, message):
+                        cadence.run_train_iteration(SimpleNamespace(**dict(
+                            arguments, out=str(root / "y.pt"), collection=collection(name, episode_set, **fields))))
+                missing = sets["rows"]["ep1"]
+                del missing["header"]["arrows_branch"]
+                with self.assertRaisesRegex(ValueError, "has no counterfactual Arrows record"):
+                    cadence.run_train_iteration(SimpleNamespace(**dict(
+                        arguments, out=str(root / "z.pt"),
+                        collection=collection("missing", "rows", arrows_branch_rows=True))))
+
     def test_heldout_capture_below_the_parent_is_flagged(self) -> None:
         def capture(rows: int, argmax: int, p: float | None) -> dict:
             entry = {

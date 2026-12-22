@@ -6,6 +6,7 @@ import { parentPort } from "node:worker_threads";
 
 import { validateEdgerV2PolicyModel } from "../src/ai/v2/policy.js";
 import {
+  ARROWS_CARD_INDEX,
   EDGER_V2_CADENCE_REWARD_VERSION,
   encodeCadenceEpisode,
   runEdgerV2CadenceMatch,
@@ -229,6 +230,74 @@ export function runArrowsPlaceboSpec(spec) {
   return output;
 }
 
+// The counterfactual Arrows branch of one training game (fourteenth
+// comparison, Stage 2, docs/EDGER_ARROWS_TRAINING_COMPARISON.md). `rollout`
+// is the sampled game, played with the opportunity log; `matchArgs` replays
+// it. At the rollout's first opportunity, unless it sampled Arrows there, the
+// branch replays the game from the start (the same seed, so the same sampler
+// and opponent streams), draws that decision as the rollout did, and plays
+// the forced cast instead: Arrows at the own tile with the delay head's top
+// delay. Every later decision is sampled. Returns null without an
+// opportunity. G_own and G_cast are the two games' discounted returns at the
+// branch row; the branch game itself is not a training episode.
+export function collectArrowsBranch({ matchArgs, rollout }) {
+  const opportunity = rollout.arrows_opportunity;
+  if (opportunity === null) {
+    return null;
+  }
+  const record = {
+    decision_index: opportunity.decision_index,
+    tick: opportunity.tick,
+    overtime: opportunity.overtime,
+    tile: opportunity.tile,
+    forecast_value: opportunity.forecast_value,
+    own_card: opportunity.own_card,
+    sampled_indices: opportunity.sampled_indices,
+    arrows_probability: opportunity.arrows_probability,
+    state_hash: opportunity.state_hash,
+    branched: false,
+  };
+  if (opportunity.own_cast) {
+    return record;
+  }
+  const index = opportunity.decision_index;
+  const branch = runEdgerV2CadenceMatch({
+    ...matchArgs,
+    arrowsOpportunityLog: false,
+    forcedArrows: {
+      decision_index: index,
+      tick: opportunity.tick,
+      tile: opportunity.tile,
+      forecast_value: opportunity.forecast_value,
+      state_hash: opportunity.state_hash,
+      sampled_indices: opportunity.sampled_indices,
+    },
+  });
+  if (!branch.forced_arrows?.cast_played) {
+    throw new Error(`forced Arrows decision ${index} was never played`);
+  }
+  const before = (rows) => rows.slice(0, index).map((row) =>
+    [row.tick, row.card_index, row.placement_index, row.delay_index]);
+  if (branch.rows[index]?.tick !== opportunity.tick ||
+      JSON.stringify(before(branch.rows)) !== JSON.stringify(before(rollout.rows))) {
+    throw new Error(`forced Arrows branch diverged before decision ${index}`);
+  }
+  const gOwn = rollout.rows[index].discounted_return;
+  const gCast = branch.rows[index].discounted_return;
+  const cast = branch.forced_arrows;
+  return {
+    ...record,
+    branched: true,
+    card_index: ARROWS_CARD_INDEX,
+    forced_delay_ticks: cast.delay_ticks,
+    g_own: gOwn,
+    g_cast: gCast,
+    delta_g: gCast - gOwn,
+    branch: { ...matchSummary(branch), illegal_attempts: branch.stats.illegal_attempts },
+    cast: { resolved: cast.resolved, good: cast.good, impact: cast.impact },
+  };
+}
+
 export function runCadenceSpec(spec) {
   if (spec.kind === "fireball-branch") {
     return runFireballBranchSpec(spec);
@@ -244,7 +313,9 @@ export function runCadenceSpec(spec) {
   // A model opponent (snapshot league or head-to-head); `opponent` is then
   // only its label.
   const opponentModel = spec.opponent_model_path ? loadModel(spec.opponent_model_path) : null;
-  const match = runEdgerV2CadenceMatch({
+  // Fourteenth comparison: counterfactual Arrows rows (collect specs only).
+  const arrowsBranchRows = spec.kind === "collect" && spec.arrows_branch_rows === true;
+  const matchArgs = {
     seed: spec.seed,
     candidateActor: spec.candidate_actor,
     model,
@@ -263,8 +334,11 @@ export function runCadenceSpec(spec) {
     recordFireballAim: spec.kind === "collect" && spec.fireball_aim === true,
     // Twelfth comparison: the spell trade weight of a collect spec, if any.
     spellTradeWeight: spec.kind === "collect" ? spec.spell_trade_weight ?? 0 : 0,
-  });
-  const { rows, probes, ...summary } = match;
+  };
+  // The opportunity log only reads the game, so the rollout is unchanged.
+  const match = runEdgerV2CadenceMatch({ ...matchArgs, ...(arrowsBranchRows ? { arrowsOpportunityLog: true } : {}) });
+  const arrowsBranch = arrowsBranchRows ? collectArrowsBranch({ matchArgs, rollout: match }) : undefined;
+  const { rows, probes, arrows_opportunity: _opportunity, ...summary } = match;
   const output = {
     ...summary,
     spec_id: spec.spec_id,
@@ -301,6 +375,9 @@ export function runCadenceSpec(spec) {
         ...(spec.spell_trade_weight !== undefined
           ? { spell_trade_weight: spec.spell_trade_weight, spell_trade: match.spell_trade }
           : {}),
+        // Counterfactual Arrows games record the flag and the branch (null
+        // without an opportunity); every other header is unchanged.
+        ...(arrowsBranchRows ? { arrows_branch_rows: true, arrows_branch: arrowsBranch } : {}),
         cadence: spec.cadence,
         mode: "sample",
         sampling_temperature: 1,
@@ -319,6 +396,10 @@ export function runCadenceSpec(spec) {
     output.rows = rows.length;
     output.play_rows = rows.filter((row) => row.card_index !== 0).length;
     output.bytes = body.length;
+    if (arrowsBranchRows) {
+      output.arrows_branch = arrowsBranch;
+      output.sampled_arrows_plays = rows.filter((row) => row.card_index === ARROWS_CARD_INDEX).length;
+    }
   }
   if (spec.kind === "probe") {
     output.probes = probes;

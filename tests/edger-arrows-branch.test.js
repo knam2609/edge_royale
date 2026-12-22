@@ -104,11 +104,11 @@ test("Arrows diagnostics are absent by default and never change a game", () => {
   assert.equal(cast.own_cast, true);
   assert.deepEqual({ x: cast.own_action.x, y: cast.own_action.y }, cast.tile);
 
-  assert.throws(() => runEdgerV2CadenceMatch({ ...game(12, "red"), model, mode: "sample", arrowsOpportunityLog: true }),
-    /deterministic learned-cadence/);
+  // Sampled play takes the log too since the fourteenth comparison's training
+  // branches (tests/edger-arrows-training.test.js); the cadence must be learned.
   assert.throws(() => runEdgerV2CadenceMatch({
     ...game(12, "red"), model, cadence: EDGER_V2_CADENCES.FIXED_ONE_TICK, arrowsOpportunityLog: true,
-  }), /deterministic learned-cadence/);
+  }), /Arrows branches play learned-cadence games/);
 });
 
 test("the trigger reads the model's own Arrows tile and its forecast at impact", () => {

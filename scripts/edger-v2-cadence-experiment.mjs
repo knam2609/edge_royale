@@ -1706,8 +1706,14 @@ export function collectionSpecs({
   // Twelfth comparison: the arm's spell trade weight (null = none; a recorded
   // weight is > 0). Each episode then records the weight and its casts.
   spellTradeWeight = null,
+  // Fourteenth comparison: counterfactual Arrows rows. Each episode then
+  // records its Arrows branch.
+  arrowsBranchRows = false,
 }) {
   assertRewardVersion(rewardVersion);
+  if (arrowsBranchRows && (selections || punishMargin !== null || spellTradeWeight !== null)) {
+    throw new Error("counterfactual Arrows rows take plan opponents and no spell trade term");
+  }
   if (spellTradeWeight !== null && !(assertSpellTradeWeight(spellTradeWeight) > 0)) {
     throw new Error("a recorded spell trade weight is > 0; weight 0 is recorded by omission");
   }
@@ -1750,6 +1756,7 @@ export function collectionSpecs({
         reward_version: rewardVersion,
         ...(fireballAim ? { fireball_aim: true } : {}),
         ...(spellTradeWeight !== null ? { spell_trade_weight: spellTradeWeight } : {}),
+        ...(arrowsBranchRows ? { arrows_branch_rows: true } : {}),
         ...(punishMargin !== null
           ? {
               punish_margin: punishMargin,
@@ -1784,6 +1791,7 @@ async function collect({
   punishMargin = null,
   punishVariant = null,
   spellTradeWeight = null,
+  arrowsBranchRows = false,
 }) {
   const specs = collectionSpecs({
     plan, iteration, pairsPerIteration, modelPath, modelSha256: sha256File(modelPath), cadence, outDir, rewardVersion,
@@ -1793,6 +1801,7 @@ async function collect({
     punishMargin,
     punishVariant,
     spellTradeWeight,
+    arrowsBranchRows,
   });
   const started = Date.now();
   const results = await runCadenceSpecs(specs, { workers, onResult: progress(`collect it${iteration} ${cadence}`) });
@@ -1849,6 +1858,19 @@ async function collect({
             punisher_illegal_attempts: result.stats.punisher.illegal_attempts,
           }
         : {}),
+      ...(arrowsBranchRows
+        ? {
+            arrows_branch: result.arrows_branch === null
+              ? null
+              : {
+                  decision_index: result.arrows_branch.decision_index,
+                  own_card: result.arrows_branch.own_card,
+                  branched: result.arrows_branch.branched,
+                  ...(result.arrows_branch.branched ? { delta_g: result.arrows_branch.delta_g } : {}),
+                },
+            sampled_arrows_plays: result.sampled_arrows_plays,
+          }
+        : {}),
       ...(result.spell_trade
         ? {
             spell_trade: {
@@ -1875,6 +1897,7 @@ async function collect({
     ...(spellTradeWeight !== null
       ? { spell_trade_weight: spellTradeWeight, spell_trade_summary: summarizeSpellTrade(results) }
       : {}),
+    ...(arrowsBranchRows ? { arrows_branch_rows: true, arrows_branch_summary: summarizeArrowsBranchRows(results) } : {}),
   };
   writeJson(out, collection);
   if (fireballAimOut !== null) {
@@ -1882,6 +1905,28 @@ async function collect({
     writeJson(fireballAimOut, fireballAimReport(results, { iteration, modelSha256: collection.model_sha256 }));
   }
   return collection;
+}
+
+// Fourteenth comparison, Stage 2: one iteration's counterfactual Arrows rows.
+export function summarizeArrowsBranchRows(results) {
+  const records = results.map((result) => result.arrows_branch).filter((record) => record !== null);
+  const branched = records.filter((record) => record.branched);
+  const deltas = branched.map((record) => record.delta_g);
+  return {
+    games: results.length,
+    opportunities: records.length,
+    sampled_arrows_at_opportunity: records.filter((record) => record.own_card === "arrows").length,
+    branches: branched.length,
+    branches_per_game: results.length ? branched.length / results.length : null,
+    delta_g_mean: meanOrNull(deltas),
+    delta_g_positive_share: branched.length ? deltas.filter((value) => value > 0).length / branched.length : null,
+    delta_g_negative_share: branched.length ? deltas.filter((value) => value < 0).length / branched.length : null,
+    branch_point_mean: meanOrNull(branched.map((record) => record.branch.candidate_point)),
+    cast_resolved: branched.filter((record) => record.cast.resolved).length,
+    cast_good: branched.filter((record) => record.cast.good).length,
+    illegal_attempts: branched.reduce((sum, record) => sum + record.branch.illegal_attempts, 0),
+    sampled_arrows_plays: results.reduce((sum, result) => sum + result.sampled_arrows_plays, 0),
+  };
 }
 
 // Twelfth comparison: the CLI's --spell-trade-weight. Absent or 0 is null
@@ -1979,17 +2024,26 @@ export function fireballAimReport(results, { iteration, modelSha256 }) {
 
 async function commandCollect(args) {
   const plan = JSON.parse(fs.readFileSync(required(args, "seeds"), "utf8"));
+  if (args["arrows-branch-rows"] !== undefined && args["arrows-branch-rows"] !== true) {
+    throw new Error("--arrows-branch-rows takes no value");
+  }
+  const cadence = required(args, "cadence");
+  const arrowsBranchRows = args["arrows-branch-rows"] === true;
+  if (arrowsBranchRows && cadence !== EDGER_V2_CADENCES.LEARNED) {
+    throw new Error("--arrows-branch-rows needs the learned cadence");
+  }
   await collect({
     plan,
     iteration: Number(required(args, "iteration")),
     pairsPerIteration: Number(args["pairs-per-iteration"] ?? 32),
     modelPath: required(args, "model"),
-    cadence: required(args, "cadence"),
+    cadence,
     outDir: required(args, "out-dir"),
     workers: Number(args.workers ?? 7),
     out: required(args, "out"),
     rewardVersion: assertRewardVersion(String(args.reward ?? EDGER_V2_CADENCE_REWARD_VERSION)),
     spellTradeWeight: spellTradeWeightRecord(args["spell-trade-weight"]),
+    arrowsBranchRows,
   });
 }
 
@@ -2210,6 +2264,18 @@ async function commandTrainArm(args) {
   const fireballAimDiagnostics = args["fireball-aim-diagnostics"] === true;
   // Twelfth comparison: the spell trade weight (null = none), fixed per arm.
   const spellTradeWeight = spellTradeWeightRecord(args["spell-trade-weight"]);
+  // Fourteenth comparison: counterfactual Arrows rows, fixed per arm; off is
+  // recorded by omission.
+  if (args["arrows-branch-rows"] !== undefined && args["arrows-branch-rows"] !== true) {
+    throw new Error("--arrows-branch-rows takes no value");
+  }
+  const arrowsBranchRows = args["arrows-branch-rows"] === true;
+  if (arrowsBranchRows && cadence !== EDGER_V2_CADENCES.LEARNED) {
+    throw new Error("--arrows-branch-rows needs the learned cadence");
+  }
+  if (arrowsBranchRows && ["critic_only", "critic_head"].includes(lossMode)) {
+    throw new Error(`--loss-mode ${lossMode} has no actor loss to add counterfactual Arrows rows to`);
+  }
   // Episodes may live outside the work directory (e.g. off a synced or nearly
   // full volume); pruning deletes bodies after a successful update and keeps
   // the headers, whose body checksums pin what the learner consumed.
@@ -2243,6 +2309,9 @@ async function commandTrainArm(args) {
   }
   const snapshotEvery = snapshotLeague ? Number(args["snapshot-every"] ?? 4) : null;
   const captures = snapshotLeague ? snapshotCaptureIterations({ iterations, every: snapshotEvery }) : [];
+  if (arrowsBranchRows && (opponentMix !== "plan" || spellTradeWeight !== null)) {
+    throw new Error("--arrows-branch-rows takes the plan opponent mix and no spell trade weight");
+  }
   const logPath = path.join(workDir, "train-arm.log");
   fs.mkdirSync(workDir, { recursive: true });
   const statusPath = path.join(workDir, "arm-status.json");
@@ -2286,6 +2355,7 @@ async function commandTrainArm(args) {
     ...(punishMargin !== null ? { opponent_mix: opponentMix, punish_margin: punishMargin } : {}),
     ...(punishVariant !== null ? { punish_variant: punishVariant } : {}),
     ...(spellTradeWeight !== null ? { spell_trade_weight: spellTradeWeight } : {}),
+    ...(arrowsBranchRows ? { arrows_branch_rows: true } : {}),
     started_at: new Date().toISOString(),
     iterations: [],
     stop_reason: null,
@@ -2321,6 +2391,9 @@ async function commandTrainArm(args) {
     }
     if ((previous.spell_trade_weight ?? null) !== spellTradeWeight) {
       throw new Error("cannot resume: the spell trade weight differs from the interrupted run");
+    }
+    if ((previous.arrows_branch_rows ?? false) !== arrowsBranchRows) {
+      throw new Error("cannot resume: the counterfactual Arrows rows setting differs from the interrupted run");
     }
     status.iterations = previous.iterations.filter((record) => record.iteration < firstIteration);
     status.resumed_at_iteration = firstIteration;
@@ -2369,6 +2442,7 @@ async function commandTrainArm(args) {
       punishMargin,
       punishVariant,
       spellTradeWeight,
+      arrowsBranchRows,
     });
     const record = {
       iteration,
@@ -2406,6 +2480,15 @@ async function commandTrainArm(args) {
         casts: Object.fromEntries(SPELL_TRADE_SPELLS.map((spellId) => [spellId, trade.by_spell[spellId].casts])),
         good: Object.fromEntries(SPELL_TRADE_SPELLS.map((spellId) => [spellId, trade.by_spell[spellId].good])),
       };
+    }
+    if (arrowsBranchRows) {
+      record.arrows_branch = collection.arrows_branch_summary;
+      if (collection.arrows_branch_summary.illegal_attempts > 0) {
+        status.stop_reason = `instrument: ${collection.arrows_branch_summary.illegal_attempts} illegal attempts in ` +
+          `Arrows branch games in iteration ${iteration}`;
+        status.iterations.push(record);
+        break;
+      }
     }
     if (punishMargin !== null) {
       record.punisher_casts = Object.fromEntries(STACK_PUNISHER_SPELLS.map((spellId) =>
@@ -2642,6 +2725,10 @@ export function convertCadenceCollection({ collectionPath, headersDir = null, st
   // The production derivation knows no spell trade term.
   if ("spell_trade_weight" in collection) {
     throw new Error(`${collectionPath} holds spell trade rewards; convert-collection does not support them`);
+  }
+  // Nor counterfactual Arrows rows, which only the cadence learner reads.
+  if ("arrows_branch_rows" in collection) {
+    throw new Error(`${collectionPath} holds counterfactual Arrows rows; convert-collection does not support them`);
   }
   // The production derivation computes reward v1 only.
   const collectionReward = collection.reward_version ?? EDGER_V2_CADENCE_REWARD_VERSION;

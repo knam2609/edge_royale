@@ -71,6 +71,12 @@ STACK_PUNISH_VARIANTS = ("impact-sole",)
 # episode headers; the learner records it in every checkpoint of the arm. A
 # weight of 0 is recorded by omission.
 SPELL_TRADE_KEY = "spell_trade_weight"
+# Fourteenth comparison, Stage 2 (docs/EDGER_ARROWS_TRAINING_COMPARISON.md):
+# a collection with counterfactual Arrows rows records this flag, as does each
+# of its episode headers beside its `arrows_branch` record; the learner records
+# it in every checkpoint of the arm. Off is recorded by omission.
+ARROWS_BRANCH_KEY = "arrows_branch_rows"
+ARROWS_CARD_INDEX = 7
 # Parameters a critic_head update may change; every other one is the actor's.
 CRITIC_HEAD_MODULES = ("value_head", "value_stratum_embedding")
 # Training reward potentials (scripts/edger-reward-core.mjs). Every episode in
@@ -380,6 +386,7 @@ def train_cadence_episode(
     opportunity_card_weight: float = 1.0,
     opportunity_card_weight_classes: str = "both",
     card_entropy_bonus: float = 0.0,
+    arrows_branch: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """One production-style V-trace update from one fresh episode.
 
@@ -409,6 +416,12 @@ def train_cadence_episode(
     the loss, beside the all-head entropy bonus (tenth comparison). Zero adds
     nothing and is exactly the earlier update; H(card | play) on choice rows
     is reported at every β.
+
+    ``arrows_branch`` (fourteenth comparison) is the episode's branched
+    counterfactual Arrows record, or None. It adds one card-head row,
+    -ΔG * log pi_card(Arrows | s_k) / count, at the branch row k, where ΔG is
+    the forced cast's return minus the rollout's (both at row k). No rewards,
+    returns, critic targets or other rows change. None adds nothing.
     """
     if loss_mode not in LOSS_MODES:
         raise ValueError(f"unknown loss mode {loss_mode}")
@@ -431,6 +444,12 @@ def train_cadence_episode(
     if card_entropy_bonus > 0 and loss_mode in CRITIC_LOSS_MODES:
         raise ValueError(f"{loss_mode} has no actor loss to add a card entropy bonus to")
     count = episode["rows"]
+    branch_row = None
+    branch_delta = 0.0
+    if arrows_branch is not None:
+        branch_row, branch_delta = check_arrows_branch_row(episode, arrows_branch, loss_mode)
+    branch_log_probability = None
+    branch_term = None
     behavior = behavior_log_probability(episode, delay_mode)
     ranges = microbatch_ranges(count, batch_size)
     values: list[float] = []
@@ -465,6 +484,8 @@ def train_cadence_episode(
         components = (*components, "card_kl")
     if card_entropy_bonus > 0:
         components = (*components, "card_entropy")
+    if branch_row is not None:
+        components = (*components, "arrows_branch")
     component_grads = (
         {component: [torch.zeros_like(parameter) for parameter in parameters] for component in components}
         if decompose
@@ -513,6 +534,14 @@ def train_cadence_episode(
         if card_entropy_bonus > 0:
             card_play_entropy = card_entropy_given_play(logits["card"], batch.card_mask)
             loss = loss - card_entropy_bonus * card_play_entropy.sum() / count
+        branch_loss = None
+        if branch_row is not None and start <= branch_row < end:
+            card_log_probabilities = F.log_softmax(training.mask_logits(logits["card"], batch.card_mask), dim=1)
+            arrows_log_probability = card_log_probabilities[branch_row - start, ARROWS_CARD_INDEX]
+            branch_loss = -branch_delta * arrows_log_probability / count
+            loss = loss + branch_loss
+            branch_log_probability = float(arrows_log_probability.detach())
+            branch_term = float(branch_loss.detach())
         card_kl = None
         if reference is not None:
             with torch.no_grad():
@@ -537,7 +566,12 @@ def train_cadence_episode(
                 terms["card_kl"] = card_kl_coefficient * penalized_kl.sum() / count
             if card_entropy_bonus > 0:
                 terms["card_entropy"] = -card_entropy_bonus * card_play_entropy.sum() / count
+            if branch_loss is not None:
+                terms["arrows_branch"] = branch_loss
             for component in components:
+                if component not in terms:
+                    # The branch row sits in one microbatch only.
+                    continue
                 grads = torch.autograd.grad(
                     terms[component], parameters, retain_graph=True, allow_unused=True
                 )
@@ -645,6 +679,17 @@ def train_cadence_episode(
         "critic_explained_variance_vs_vtrace": (
             None if target_variance == 0 else 1.0 - float(np.var(residual)) / target_variance
         ),
+        # Fourteenth comparison: the counterfactual Arrows row, if any. The log
+        # probability is the one the update differentiated (before the step).
+        **(
+            {"arrows_branch": {
+                "decision_index": branch_row,
+                "delta_g": branch_delta,
+                "arrows_log_probability": branch_log_probability,
+                "loss_term": branch_term,
+            }}
+            if branch_row is not None else {}
+        ),
         "_advantages": recursion["advantages"],
         "_ratios": recursion["ratios"],
         "_choice_mask": choice_mask.tolist(),
@@ -660,6 +705,60 @@ def train_cadence_episode(
             if delay_mode == "learned"
             else [],
         },
+    }
+
+
+def check_arrows_branch_row(
+    episode: dict[str, Any], record: dict[str, Any], loss_mode: str
+) -> tuple[int, float]:
+    """The branch row index and ΔG of a branched counterfactual Arrows record,
+    after checking it against the episode body: the row's tick, a sampled
+    card other than Arrows, Arrows legal, and G_own equal to the row's
+    discounted return (to 1e-12)."""
+    if loss_mode in CRITIC_LOSS_MODES:
+        raise ValueError(f"{loss_mode} has no actor loss to add a counterfactual Arrows row to")
+    if record.get("branched") is not True or record.get("card_index") != ARROWS_CARD_INDEX:
+        raise ValueError("not a branched counterfactual Arrows record")
+    row = record["decision_index"]
+    if not isinstance(row, int) or isinstance(row, bool) or not 0 <= row < episode["rows"]:
+        raise ValueError(f"counterfactual Arrows row {row!r} is outside the episode")
+    if int(episode["tick"][row]) != record["tick"]:
+        raise ValueError(f"counterfactual Arrows row {row} is at tick {int(episode['tick'][row])}, not {record['tick']}")
+    if int(episode["card_index"][row]) == ARROWS_CARD_INDEX:
+        raise ValueError(f"counterfactual Arrows row {row} sampled Arrows; it has no branch")
+    if not bool(episode["card_mask"][row][ARROWS_CARD_INDEX]):
+        raise ValueError(f"Arrows is not legal at counterfactual Arrows row {row}")
+    g_own, g_cast, delta = (float(record[key]) for key in ("g_own", "g_cast", "delta_g"))
+    if not all(math.isfinite(value) for value in (g_own, g_cast, delta)):
+        raise ValueError(f"non-finite counterfactual Arrows returns at row {row}")
+    if abs(float(episode["discounted_return"][row]) - g_own) > 1e-12:
+        raise ValueError(f"G_own at row {row} is not the episode's discounted return")
+    if abs((g_cast - g_own) - delta) > 1e-12:
+        raise ValueError(f"ΔG at row {row} is not G_cast - G_own")
+    return row, delta
+
+
+def arrows_branch_settings(collection: dict[str, Any]) -> dict[str, Any]:
+    """{ARROWS_BRANCH_KEY: True} for a collection with counterfactual Arrows
+    rows, else {} (those arms write the same checkpoints as before)."""
+    if ARROWS_BRANCH_KEY not in collection:
+        return {}
+    if collection[ARROWS_BRANCH_KEY] is not True:
+        raise ValueError(f"invalid {ARROWS_BRANCH_KEY} {collection[ARROWS_BRANCH_KEY]!r}")
+    return {ARROWS_BRANCH_KEY: True}
+
+
+def arrows_branch_metrics(updates: list[dict[str, Any]]) -> dict[str, Any]:
+    rows = [update["arrows_branch"] for update in updates if "arrows_branch" in update]
+    deltas = [row["delta_g"] for row in rows]
+    return {
+        "episodes": len(updates),
+        "branch_rows": len(rows),
+        "delta_g": distribution(deltas),
+        "arrows_log_probability": distribution([row["arrows_log_probability"] for row in rows]),
+        "arrows_probability_mean": float(np.mean([math.exp(row["arrows_log_probability"]) for row in rows]))
+        if rows else None,
+        "loss_term_sum": float(sum(row["loss_term"] for row in rows)),
     }
 
 
@@ -917,6 +1016,11 @@ def run_train_iteration(args: argparse.Namespace) -> None:
     spell_trade = spell_trade_settings(collection)
     if optimizer_restored and checkpoint.get(SPELL_TRADE_KEY) != spell_trade.get(SPELL_TRADE_KEY):
         raise ValueError("spell trade weight changed within an arm")
+    arrows_branch = arrows_branch_settings(collection)
+    if optimizer_restored and checkpoint.get(ARROWS_BRANCH_KEY, False) != arrows_branch.get(ARROWS_BRANCH_KEY, False):
+        raise ValueError("counterfactual Arrows rows changed within an arm")
+    if arrows_branch and (spell_trade or opponent_mix):
+        raise ValueError("counterfactual Arrows rows take plan opponents and no spell trade term")
     episode_paths = [Path(item["header"]) for item in sorted(collection["episodes"], key=lambda item: item["match_index"])]
 
     updates = []
@@ -939,6 +1043,11 @@ def run_train_iteration(args: argparse.Namespace) -> None:
                 f"episode {path} spell trade weight {episode['header'].get(SPELL_TRADE_KEY)!r} "
                 f"is not the collection's {spell_trade.get(SPELL_TRADE_KEY)!r}"
             )
+        if episode["header"].get(ARROWS_BRANCH_KEY) != arrows_branch.get(ARROWS_BRANCH_KEY):
+            raise ValueError(f"episode {path} counterfactual Arrows rows setting is not the collection's")
+        branch_record = episode["header"].get("arrows_branch") if arrows_branch else None
+        if arrows_branch and "arrows_branch" not in episode["header"]:
+            raise ValueError(f"episode {path} has no counterfactual Arrows record")
         stratum = episode_stratum(episode["header"], vocab)
         update = train_cadence_episode(
             model,
@@ -957,6 +1066,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
             opportunity_card_weight=opportunity_card_weight,
             opportunity_card_weight_classes=opportunity_card_weight_classes,
             card_entropy_bonus=card_entropy_bonus,
+            arrows_branch=branch_record if branch_record and branch_record.get("branched") else None,
         )
         advantages.extend(update.pop("_advantages"))
         ratios.extend(update.pop("_ratios"))
@@ -1019,6 +1129,8 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         "card_entropy_bonus": card_entropy_bonus,
         **opponent_mix,
         **spell_trade,
+        **arrows_branch,
+        **({"arrows_branch": arrows_branch_metrics(updates)} if arrows_branch else {}),
         "optimizer_restored": optimizer_restored,
         "budget": {
             "episodes": len(updates),
@@ -1153,6 +1265,7 @@ def run_train_iteration(args: argparse.Namespace) -> None:
         "card_entropy_bonus": card_entropy_bonus,
         **opponent_mix,
         **spell_trade,
+        **arrows_branch,
         "warm_start": warm_start,
         "iteration": args.iteration,
         "seed": args.seed,
@@ -1374,6 +1487,7 @@ def lineage_problems(
     for key, value in settings.items():
         expect(value == recipe[key], f"arm setting {key} is {value!r}, not {recipe[key]!r}")
     expect("snapshot_league" not in status, "the arm used a snapshot league")
+    expect(ARROWS_BRANCH_KEY not in status, "the arm trained with counterfactual Arrows rows")
     expect(status.get("parent_checkpoint_sha256") == initial["checkpoint_sha256"]
            and status.get("parent_model_sha256") == initial["model_sha256"],
            "the arm did not start from initial.pt and initial.json")
@@ -1403,7 +1517,7 @@ def lineage_problems(
                and collection.get("action_space_version") == recipe["action_space_version"]
                and collection.get("model_sha256") == previous_model
                and "snapshot_league" not in collection and "opponent_mix" not in collection
-               and SPELL_TRADE_KEY not in collection,
+               and SPELL_TRADE_KEY not in collection and ARROWS_BRANCH_KEY not in collection,
                f"{label}: the collection is not a plan rollout of the previous model")
         episodes = collection.get("episodes", [])
         played = sorted((int(episode["episode_id"].split("-pair")[1].split("-")[0]), episode["candidate_actor"],
@@ -1425,6 +1539,7 @@ def lineage_problems(
                and checkpoint.get("opportunity_card_weight") == recipe["opportunity_card_weight"]
                and checkpoint.get("card_entropy_bonus", 0) == recipe["card_entropy_bonus"]
                and checkpoint.get(SPELL_TRADE_KEY, 0) == recipe["spell_trade_weight"]
+               and ARROWS_BRANCH_KEY not in checkpoint
                and checkpoint.get("opponent_mix", "plan") == recipe["opponent_mix"]
                and not checkpoint.get("warm_start")
                and checkpoint.get("seed") == recipe["torch_seed"]

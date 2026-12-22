@@ -845,7 +845,7 @@ export function actionStreamHash(actions) {
 //   decisions where the learner's globals rule disagrees with the engine rule.
 //
 // Arrows diagnostics (thirteenth comparison), off by default and absent from
-// the result unless requested; deterministic learned-cadence games only:
+// the result unless requested; learned-cadence games only:
 // - `arrowsOpportunityLog`: the candidate's first decision where its own
 //   Arrows tile is forecast at ARROWS_OPPORTUNITY_MIN_VALUE or more
 //   (arrowsOwnTileForecast), its own choice there and the Arrows probability.
@@ -856,6 +856,12 @@ export function actionStreamHash(actions) {
 //   comparison, Stage 1) the decision is decidePlaceboArrowsCast instead:
 //   Arrows at the empty tile with the real cast's recorded delay, and the
 //   record also says whether the cast hit anything.
+// Both also run in sampled play, for training branches (fourteenth
+// comparison, Stage 2; the placebo stays deterministic). The log then also
+// records the state hash and the sampled draw at the decision. The forced
+// decision first draws as the rollout did, so the sampler stays aligned, and
+// checks the state and the draw when given as `state_hash` and
+// `sampled_indices`.
 export function runEdgerV2CadenceMatch({
   seed,
   candidateActor,
@@ -893,8 +899,11 @@ export function runEdgerV2CadenceMatch({
   if (forcedFireball && (mode !== "deterministic" || cadence !== EDGER_V2_CADENCES.LEARNED)) {
     throw new Error("forced Fireball branches replay deterministic learned-cadence games");
   }
-  if ((arrowsOpportunityLog || forcedArrows) && (mode !== "deterministic" || cadence !== EDGER_V2_CADENCES.LEARNED)) {
-    throw new Error("Arrows branches replay deterministic learned-cadence games");
+  if ((arrowsOpportunityLog || forcedArrows) && cadence !== EDGER_V2_CADENCES.LEARNED) {
+    throw new Error("Arrows branches play learned-cadence games");
+  }
+  if (forcedArrows?.placebo && mode !== "deterministic") {
+    throw new Error("the Arrows placebo replays deterministic games");
   }
   if (forcedArrows && forcedFireball) {
     throw new Error("a branch forces one decision: Arrows or Fireball, not both");
@@ -1038,6 +1047,18 @@ export function runEdgerV2CadenceMatch({
           throw new Error(`forced Arrows branch diverged at decision ${decisionIndex} (tick ${tick})`);
         }
         arrowsBranch.actor = candidateActor;
+        if (sampler) {
+          // Training branches (fourteenth comparison, Stage 2): draw the
+          // decision the rollout drew, so the sampler stays aligned, and
+          // check that the branch reached the rollout's state and draw.
+          const own = decideEdgerV2WithCadence({ model, engine, actor: candidateActor, legalActions, cadence, sampler });
+          if ((forcedArrows.state_hash !== undefined && engine.getStateHash() !== forcedArrows.state_hash) ||
+              (forcedArrows.sampled_indices !== undefined &&
+                JSON.stringify(own.indices) !== JSON.stringify(forcedArrows.sampled_indices))) {
+            throw new Error(`forced Arrows branch diverged at decision ${decisionIndex} (tick ${tick}): ` +
+              "the state or the sampled draw differs from the rollout");
+          }
+        }
       }
       const decision = forceArrowsHere
         ? forcedArrows.placebo
@@ -1079,7 +1100,9 @@ export function runEdgerV2CadenceMatch({
         });
         if (own?.qualifies) {
           const ownCard = EDGER_V2_CARD_ACTIONS[decision.indices.card_index];
-          if (ownCard === "arrows" && (decision.action.x !== own.tile.x || decision.action.y !== own.tile.y)) {
+          // A sampled Arrows may land on another tile; a deterministic one
+          // must be the own tile.
+          if (!sampler && ownCard === "arrows" && (decision.action.x !== own.tile.x || decision.action.y !== own.tile.y)) {
             throw new Error(`decision ${decisionIndex} cast Arrows away from the model's own tile`);
           }
           firstArrows = {
@@ -1094,6 +1117,11 @@ export function runEdgerV2CadenceMatch({
             own_delay_ticks: decision.delayTicks,
             own_cast: ownCard === "arrows",
             arrows_probability: Math.exp(maskedLogSoftmax(decision.logits.card, decision.cardMask)[ARROWS_CARD_INDEX]),
+            // Sampled play only (training branches): the state and the draw a
+            // branch must reproduce. Deterministic logs keep their shape.
+            ...(sampler
+              ? { state_hash: engine.getStateHash(), sampled_indices: { ...decision.indices } }
+              : {}),
           };
         }
       }
