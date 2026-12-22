@@ -1,6 +1,67 @@
 # Current State
 
-- December 15, 2026: **the twelfth comparison (value-based card use) stopped at its dose screen and returns to the owner** ([result](docs/EDGER_CARD_VALUE_COMPARISON.md#dose-screen-result-december-15-2026), run `CV` = `~/edge_royale-runs/20261215-card-value.noindex`). The owner approved the design that day with changes ([decision](docs/EDGER_CARD_VALUE_COMPARISON.md#owner-decision-on-december-15-2026)): the signed spell trade reward (`train-arm --spell-trade-weight w`: each Arrows or Fireball cast's row earns w × (troop value − cost) / 75; returns follow by the discount recursion), Giant reported only, a deterministic screen of w ∈ {1, 3, 10} (≥ 0.2 good casts a game pooled and in two of three children, spam guard on both spells), and 36 pairs at the −0.05 margin. Commits `3bcd32e` (design) and `b77830e` (the term, diagnostics v3, `spell-trade-check`, tests) are local and unpushed; the term is off by default and w = 0 is byte for byte today's output. Pre-freeze checks passed: diagnostics v3 reproduces c3's 2,000 baseline games; arm A reproduces c3 exactly; the owner-corrected iteration-0 check passed on three parents; the seed ledger passed after a fix to how it reads `CC`'s ledger dump; the analysis dry run (44 cases) and runner checks (36) passed. **The screen found no qualifying weight:** good casts a game were 0.015, 0.0003 and 0.001 pooled at w = 1, 3 and 10, with no child at 0.2. At w = 1 the sampled rollouts kept Arrows (0.67 a game against 0.11 without the term) and the good share of Arrows casts rose from 7% to 21%, but the deterministic children almost never cast (best 0.062 Arrows a game). At w = 3 and 10 the term cut spells about as far as no term. Nothing in the population (BC seeds 20260830–20260865, plans r66–r101) was trained; the runner, analysis and dry runs stay in `CV`, never frozen. c3 played Giant 5 times in the baseline's 2,000 games, not once; the docs are corrected. c3 stays live; every experimental model stays non-promotable.
+- December 23, 2026: **the owner closed the fifteenth comparison (opening and lane variety) at its predefined fidelity stop** ([decision](docs/EDGER_LANE_VARIETY_COMPARISON.md#owner-decision-on-december-23-2026)).
+  - Mirror augmentation is not implemented, the pilot is not run, the engine's mirror symmetry does not change, and no other lane treatment is pursued for now.
+  - Spell training stays closed, the 36 preserved pairs (BC seeds 20260830–20260865, plans r66–r101 in `CV`) stay untrained and unread, every exclusion stays, and c3 stays live.
+  - **Committed locally on `edger-v2-accumulated`, not pushed:** `c3d7af6` (thirteenth comparison and the twelfth's closing), `c572833` (fourteenth, Stage 1 placebo), `98b3f25` (fourteenth, Stage 2 code and stopped pilot), `536fe01` (fifteenth, Stage 1), then this decision and handoff. Each code state is the snapshot its run was frozen on (`source.patch` in `AB`, `AP`, `AT` and `LM`).
+  - **Next direction (owner): human-relevant exploitability evaluation,** as a design-only proposal for review. No code, games, training or pilot before the owner approves it.
+- December 22, 2026: **the fifteenth comparison's Stage 1 (lane mirror diagnostics, evaluation only) stopped at its fidelity check; the owner closed it there on December 23** ([result](docs/EDGER_LANE_VARIETY_COMPARISON.md#stage-1-result-december-22-2026), [questions](docs/EDGER_LANE_VARIETY_COMPARISON.md#questions-for-the-owner-after-stage-1), run `LM`). On December 21 the owner approved Stage 1 only, with revisions ([decision](docs/EDGER_LANE_VARIETY_COMPARISON.md#owner-decision-on-december-21-2026)), and asked for its return whatever the result. No training code was written, no pilot was run, nothing is trained or promoted, the 36 preserved pairs (BC seeds 20260830–20260865, plans r66–r101 in `CV`) stay untrained and unread, every exclusion stays, spell training stays closed and c3 stays live.
+  - **Fidelity: 2 of 43,200** controls' mirrored replays are faithful (threshold 0.9). Every replay leaves exact mirroring (median tick 80); 41% keep the result and 89.9% the winner. The engine is not mirror-symmetric (below), so mirror augmentation's rows would describe games that do not happen. It stops.
+  - **F (mirror consistency, same card): 0.790 [0.776, 0.805]**, so there is room. But the controls follow the board under a threat (F 0.98–0.99; they defend 88% of the time under competing threat and push); their lane preference shows when pushing or quiet (F 0.60–0.69).
+  - **Value gate Δ_stay = +0.009 [+0.005, +0.013], "real-board lane better"** but small. Lane value at reached states is +0.046 a game at the first eligible decision and +0.05 at threat or follow decisions, but only +0.009 where the controls stay against the mirror.
+  - Card changes at the mirror are essentially absent, split deployments 0.3%, u 0.009, the V-trace gap 0.10 nats mean with 3% above ln 2. Openers: 29 one lane, 5 lane by card, 2 other. c3 (reported only): F 0.775, fidelity 0 of 1,200, Δ_stay +0.029 [+0.011, +0.048].
+  - **Corrections made before the run (owner, December 21):** the mirrored observation is built from the mirrored state, never a flipped tensor (floor(x) puts integer-x entities, both kings among them, in a different column); a mirrored row's V-trace behaviour probability is the original sampled μ(a|s), not μ(M(a)|M(s)). Both are explained in the design and validated by tests.
+  - **The run folders moved:** they are now at `/Volumes/BIWIN/edge_royale/edge_royale-runs/` on the external SSD, found there on December 21; `~/edge_royale-runs/` no longer exists. `CV`'s seeds and ledger are intact. The docs and manifests still give the old paths (`LM/make-manifest.py` remaps and re-checks them).
+  - The positive-and-negative counterfactual spell design stays a future research direction (owner, December 21).
+- December 20, 2026: **the fourteenth comparison stopped at its pilot gate; the owner closed spell training on December 21** ([status](docs/EDGER_ARROWS_TRAINING_COMPARISON.md), [pilot result](docs/EDGER_ARROWS_TRAINING_COMPARISON.md#pilot-result-december-20-2026)). The 36 preserved pairs (BC seeds 20260830–20260865, plans r66–r101 in `CV`) stay untrained and unread. Nothing is promoted, and c3 stays live.
+  - **The owner's December 20 decision** ([decision](docs/EDGER_ARROWS_TRAINING_COMPARISON.md#owner-decision-on-december-20-2026)):
+    - Stage 1 was approved, with the farthest empty tile and the fixed progression rule.
+    - On "trade better", the counterfactual-row code and the three-parent pilot on `FR` r6–r8 were authorized, with the pilot gate kept.
+    - The comparison returns to the owner before any of the 36 pairs is used.
+    - Paired selectivity is to be reported in a final comparison. Match strength stays primary, every exclusion stays, and c3 stays live.
+    - Questions 4 and 5 were left as drafted.
+  - **Stage 1 (evaluation only, `AP` = `~/edge_royale-runs/20261220-arrows-placebo.noindex/`): "trade better"** ([result](docs/EDGER_ARROWS_TRAINING_COMPARISON.md#stage-1-result-december-20-2026)).
+    - T = point(cast) − point(empty-tile placebo) = +0.162 [+0.138, +0.186] over 36 children. 0 of 9,155 placebos hit anything.
+    - P = placebo − own = −0.051: casting at nothing cost points.
+    - The tooling is `arrows-branch --placebo`.
+  - **Stage 2's code:** `train-arm --arrows-branch-rows` (also `collect`; [training doc](docs/EDGER_TRAINING.md#decision-cadence-diagnostic-local-only-never-promotable)), off by default.
+    - At the first Arrows opportunity of each sampled training game, it replays a forced-cast branch from the start, checking the state hash and the sampled draw.
+    - The learner adds −ΔG × log π_card(Arrows) / rows to that game's update.
+    - Tests: `tests/edger-arrows-training.test.js` and five learner tests in `tests/test_edger_v2_cadence.py`. `PYTHON=/usr/local/bin/python3 npm test` passed 346/346.
+  - **Run `AT` = `~/edge_royale-runs/20261220-arrows-training.noindex/`** (`README.md`; source `git archive 34087f4` plus `source.patch`):
+    - **The reproduction of c3 passed:** 1,536/1,536 games, 24/24 weights, final weights equal c3.
+    - **The pilot was frozen** (`pilot/FROZEN.txt`, 04:32 local) after a 22/22 dry run and a smoke on `FR`'s r9 parent.
+    - **The iteration-0 check passed:** pooled mean ΔG +0.398 over 46 branches.
+  - **The pilot failed: 0 of 3 children are selective.** The rule needs at least half of first opportunities taken, and at least 1.5 elixir of troop value per landed Arrows.
+    - **B-r7 and B-r8 learned to spam.** They took 79% and 94% of first opportunities, at 5.2 and 6.9 Arrows a game and 1.29 and 0.91 elixir a cast.
+    - **B-r6 barely casts at opportunities** (3.5%; 2.33 a cast).
+    - **In training,** sampled Arrows rose to about 6–6.7 a game for B-r7 and B-r8. On the same parents, the A arms trained Arrows out (to 0.06–0.36 a game).
+    - **Primary scores** (reported only) moved by +0.005, +0.024 and −0.016 against the A references.
+- December 19, 2026 (later): **the fourteenth comparison (teaching profitable Arrows selection) was drafted** ([design](docs/EDGER_ARROWS_TRAINING_COMPARISON.md)); its outcome is above. The draft's points still worth keeping:
+  - **Stage 1, evaluation only:** an empty-tile placebo at the thirteenth comparison's 8,875 control branches (plus c3's 280). Each one plays Arrows at the farthest tile that hits nothing, with the real cast's recorded delay.
+    - The primary statistic is T = point(cast) − point(placebo).
+    - **Rule for going on to training:** only "trade better" (lower bound above 0) leads to Stage 2. "Placebo better" or "unresolved" leaves the 36 pairs untrained, and opening and lane variety comes next.
+  - **Stage 2, training:** counterfactual Arrows rows (`train-arm --arrows-branch-rows`, not yet written).
+    - At the thirteenth comparison's trigger, the collector also plays the forced cast on a copy of the game.
+    - The learner adds one card-head row, −ΔG × log π(Arrows), where ΔG is the cast's return minus the own continuation's. Rewards stay unchanged, and there is no weight.
+    - First, a pilot gate on `FR` r6–r8: at least 2 of 3 children must be selective. Then the 36 preserved pairs.
+    - The primary endpoint is match strength, d = B − A. The secondary checks are the share of first opportunities taken (spell quality) and Arrows casts a game that are not good (spam), each B − A.
+  - **Power with 36 pairs:** at a true +0.026 (the thirteenth comparison's full-suite change), P("B stronger") is 0.74, 0.46 or 0.31 at an SD of d of 0.058, 0.082 or 0.104. The gain found with an 80% chance is 0.028–0.050, so "unresolved" is likely. Stage 1 resolves T ≥ +0.05 with a chance of 0.61–0.87.
+  - **New read (descriptive):** the five control children that "already cast" spam Arrows, at 6.3–7.0 casts a game and 0.77–1.05 elixir a cast, and A-r59 and A-r62 also fall below 1.5. That is why the spam and quality checks are paired against the control, and why good casts a game is only reported.
+- December 19, 2026: **the thirteenth comparison (Arrows trade value, evaluation only) ran with the owner's approval, and the label is "cast better"** ([result](docs/EDGER_ARROWS_BRANCH_EVALUATION.md#result-december-19-2026); run `AB` = `~/edge_royale-runs/20261219-arrows-branch.noindex/`).
+  - **The test:** at the first decision where the model's own Arrows tile was forecast at 4 elixir or more of troop value, one Arrows cast replaced the model's choice, using its own aim and delay. The model then played on as usual.
+  - **Primary:** the match point changed by +0.111 [+0.079, +0.143] per branch, across the measured recipe's 36 control children (8,875 branches in 43,200 games). The full-suite change was +0.026 [+0.021, +0.031] points a game. c3, reported only, gained +0.093 [+0.040, +0.146] over its 280 branches.
+  - **Under the frozen decision,** the next step is a written design of training that teaches profitable spell selection. It is a design, not a run, and it needs the owner's approval.
+  - Nothing was trained or promoted, and c3 stays live.
+- **Read after the result (descriptive; decides nothing):**
+  - Opportunities come in harder games: the own point was 0.598 at branches, against 0.847 overall.
+  - Five control children (A-r14, A-r16, A-r43, A-r50 and A-r56) already cast at 81–94% of their opportunities. They are not stronger overall: 0.837 against 0.849 for the other 31. That comparison is between models, so it is confounded.
+  - The design had no placebo branch, so it cannot separate the trade from any change to the model's choice.
+- Earlier on December 19 the owner closed the twelfth comparison at its screen ([decision](docs/EDGER_CARD_VALUE_COMPARISON.md#owner-decision-on-december-19-2026)) and approved the thirteenth's design with every recommended answer.
+  - The signed spell trade reward stays off by default.
+  - `CV`'s runner and analysis stay unfrozen and unlaunched.
+  - The 36 untrained pairs (BC seeds 20260830–20260865, plans r66–r101, in `CV`) are preserved.
+- The December 15 [screen](docs/EDGER_CARD_VALUE_COMPARISON.md#dose-screen-result-december-15-2026) found no qualifying weight. At w = 1 the deterministic children made 50, 1 and 4 good casts in 1,200 games each (pooled 0.015 a game, against 0.2). The exploratory Arrows review (`AR` = `~/edge_royale-runs/20261219-arrows-review.noindex/README.md`) found that the model's own Arrows tile was forecast at 4 elixir or more of troop value in 280/1,200 c3 games and 960/3,600 w = 1 games. At the first such decision, c3 never cast and the children cast 10 times; the rest were PASS or a troop. The thirteenth comparison measured what those casts are worth in match points (above).
 - December 14, 2026: **the owner closed approach (b) and chose the value-based card-use proposal as the next design** ([decision](docs/EDGER_STACK_PUNISHER_COMPARISON.md#owner-decision-on-december-14-2026)). There is no larger follow-up of (b). Training stays gated: the proposal needs its own written design, a pre-set endpoint and the owner's approval first, on fresh BC seeds and plans (`CE`'s population is spent). c3 stays live. The December 12 record and this decision are committed locally on `edger-v2-accumulated`, unpushed.
 - December 12, 2026: **the eleventh comparison ran and (b) is not carried: the punishers reduce stacking, but the match cost is unresolved against the −0.05 margin** ([result](docs/EDGER_STACK_PUNISHER_COMPARISON.md#result-december-12-2026); run `PS` = `~/edge_royale-runs/20261209-stack-punisher-comparison.noindex/`, source `ddb223a`). By the fixed rule a larger follow-up needs its own design; the owner closed (b) instead on December 14 (above). No child is a promotion candidate; c3 stays live.
   - **Run:** frozen (`FROZEN.txt`, 220 files), then `run.py` from 01:29 to 05:32 local on December 12; `FROZEN.txt` verified after. All 48 children trained 1,536 updates and passed explicit parity on the first attempt; all 192 evaluations completed on the first attempt with no refusal or illegal action. Complete, no engineering-invalid child.
@@ -221,6 +282,20 @@
 
 # Source of Truth
 
+- Fifteenth comparison (opening and lane variety): [design, corrections and Stage 1 result](docs/EDGER_LANE_VARIETY_COMPARISON.md), Stage 1 approved with revisions December 21, frozen and run December 22, stopped at its fidelity check, closed by the owner December 23. Run `LM` = `/Volumes/BIWIN/edge_royale/edge_royale-runs/20261222-lane-mirror.noindex/`: `plan.md`, `FROZEN.txt` (11 files), `manifest.json` and `inputs.sha256` (149 files from `AB`), the source snapshot (`source/` = `git archive 34087f4` + `source.patch`, `source.sha256`), `mirror/<model>.json` (37), `analysis.json`/`analysis.md`, `smoke/`, `dryrun.py`, `SHA256SUMS` (103 files). Tooling: `scripts/edger-lane-mirror.mjs`, the `lane-mirror` command ([docs](docs/EDGER_TRAINING.md)), `tests/edger-lane-mirror.test.js`, `MirroredBehaviourProbabilityTest` in `tests/test_edger_v2_cadence.py`.
+- Run folders: since December 21 under `/Volumes/BIWIN/edge_royale/edge_royale-runs/` (external SSD). Older `~/edge_royale-runs/<name>` paths in docs, manifests and below resolve there.
+- Fourteenth comparison (teaching profitable Arrows selection): [design and results](docs/EDGER_ARROWS_TRAINING_COMPARISON.md), approved in part December 20, stopped at its pilot gate that day, closed by the owner December 21. Its runs are `AP` = `~/edge_royale-runs/20261220-arrows-placebo.noindex/` (Stage 1) and `AT` = `~/edge_royale-runs/20261220-arrows-training.noindex/` (Stage 2: `README.md`, `repro/`, `pilot/`).
+- Thirteenth comparison (Arrows trade value, evaluation only): [design and result](docs/EDGER_ARROWS_BRANCH_EVALUATION.md), approved, frozen and run on December 19. Run `AB` = `~/edge_royale-runs/20261219-arrows-branch.noindex/`, with these files:
+  - the plan and freeze: `plan.md`, `FROZEN.txt` (22 files) and `FROZEN-at.txt`;
+  - the source: `source/` (`git archive` of `34087f4` plus `source.patch`, `source-base.txt`, `source.sha256`);
+  - the inputs: `seed-plan.json`, `prepare.sh` → `evals/` (A-r9 to A-r17), `make-manifest.py` → `manifest.json` and `inputs.sha256`;
+  - the checks: `prefreeze/`, `smoke/`, `dryrun.py`;
+  - the run: `run.py` → `branches/`, `run-state.json`, `runner.log`, `DONE`;
+  - the analysis: `analyze.py` → `analysis.json` and `analysis.md`;
+  - `SHA256SUMS` (390 files).
+
+  Exploratory Arrows review `AR` = `~/edge_royale-runs/20261219-arrows-review.noindex/`: `README.md`, `read.mjs` and `replay.sh` (the 4,800 replays, outputs `<model>-<opponent>-<part>.json`), `checks.mjs` → `checks.txt`, `summarize.py` → `analysis.json`, `report.py`, `cv-inputs.sha256`, `SHA256SUMS`.
+- Twelfth comparison run `CV` = `~/edge_royale-runs/20261215-card-value.noindex/` (screen run December 15; closed by the owner December 19): `README.md`, `source/`, `c3-diagnostics-v3/`, `repro/`, `screen/` (`FROZEN.txt`, `run.sh`, `summarize.py`, `eval/`), `seeds/` and the ledger, the unfrozen `run.py` and `analyze.py`, `dryrun/`, `SHA256SUMS`. Read in the [twelfth comparison](docs/EDGER_CARD_VALUE_COMPARISON.md).
 - Eleventh comparison run `PS` = `~/edge_royale-runs/20261209-stack-punisher-comparison.noindex/` (frozen and complete December 12): `plan.md`, `README.md`, `FROZEN.txt`, `source/` (`git archive` of `ddb223a`), `bcrepo/`, `repro/`, `preflight/wrapper/`, `ledger.mjs` and `seeds/`, `analyze.py`, `dryrun/` (with `runner_checks.py`), `run.py`, `make-config.py` → `config.json`, `parity.mjs`, `smoke/`, `smoke-2/`, `attempt-1-abda3f2/`; the run's `parents/`, `arms/`, `results.json`, `analysis.md`, `analysis.json`, `runner.log`, `DONE`; `SHA256SUMS` (83,599 files, refreshed after the run). Read in the [eleventh comparison](docs/EDGER_STACK_PUNISHER_COMPARISON.md#result-december-12-2026).
 - Redesigned opponent check `PR` = `~/edge_royale-runs/20261209-stack-punisher-redesign.noindex/`: `source/` (`git archive` of `21547ba`), `check/run.sh`, `check/eval-*.json` and logs, `check/check.py` → `check/check.json`, `README.md`, `repo-commit.txt`, `SHA256SUMS` (22 files). Read in the [eleventh comparison](docs/EDGER_STACK_PUNISHER_COMPARISON.md#redesigned-opponent-check-result-december-9-2026).
 - Eleventh comparison design figures `SP` = `~/edge_royale-runs/20261208-stack-punisher-design.noindex/`: `figures.py` → `figures.json` (reads `PB`, `CP` and the `training_opponents` of `CE`'s plans r42–r65; scipy), `README.md`, `repo-commit.txt`, `SHA256SUMS` (4 files). Read in the [eleventh comparison design](docs/EDGER_STACK_PUNISHER_COMPARISON.md).
@@ -260,6 +335,7 @@
 
 # What Works
 
+- Arrows branches (December 19): `arrows-branch` (with `--own-only`), `arrowsOwnTileForecast`, `decideForcedArrowsCast`, and the `arrowsOpportunityLog` and `forcedArrows` options of `runEdgerV2CadenceMatch`. All are off by default. `tests/edger-arrows-branch.test.js` (7 tests) shows default games unchanged, the trigger reading the own tile, a forced decision at the own tile and delay, an identical prefix up to the branch, impact logging, an unresolved cast, and refusals on divergence and on tampered input. On c3's 1,200 games the trigger matches the review exactly. About 95 s per model on average (66–225 s) for 1,200 replays plus their branches, with 10 workers.
 - Playstyle diagnostics v2 (November 28): `tests/edger-playstyle.test.js` recounts every v2 field from the replay of five games (including live c3 against the heuristic), with scripted cases for the windows, censoring, same-step spell impacts and canonical plays. Summaries refuse a mixture of v1 and v2 records and report schema v1 with null v2 sections for older files. About 0.2 s per c3 game with the tracker on.
 - Harness opponents (November 28): the benchmark gate plays the shipped bot on its live path and counts off-list plays (`src/ai/benchmark.js`); the cadence tooling and corpus collection play the retired v1 for the bare `edger` id (`tests/edger-harness-opponents.test.js`, `tests/bot-regression.test.js`).
 - Candidate campaign path (November 23): selection seeds that avoid the final evaluator's exact match seeds, a campaign manifest with per-run lineage, the lineage-checked candidate export with its binding file, and local QA reports. Tests cover each piece (`tests/edger-candidate-campaign.test.js`), and the export path runs end to end on a two-iteration arm in a clean clone. The frozen campaign produced the first v2 model with a passing full evaluation report (`CC`).
@@ -310,8 +386,21 @@
    - **Measure first: done November 28** ([baseline](docs/EDGER_C3_PLAYSTYLE.md), run `PB`). All three weaknesses show in the numbers and share one cause: the policy has collapsed onto its five cheap troops, so Giant, Arrows and Fireball clog its hand. Stacking is measured over every second rather than only at the opponent's spell decisions, because the scripted opponents rarely cast spells.
    - **First comparison (card-choice entropy bonus, approach (a)): stopped at its dose screen December 3, closed there by the owner December 8** ([result](docs/EDGER_CARD_ENTROPY_COMPARISON.md#dose-screen-result-december-3-2026), [decision](docs/EDGER_CARD_ENTROPY_COMPARISON.md#owner-decision-december-8-2026); run `CE`). No β ∈ {0.01, 0.03, 0.1} kept Giant at half its starting rollout rate, and in deterministic play the bonus became Arrows spam (about 1.0 elixir of troop value per cast at β = 0.1). `CE`'s runner, analysis and dry run stay in `CE`. Its population (BC seeds 20260760–20260783, plans r42–r65) was then used by approach (b)'s December 12 run, so it is no longer a fresh sample for a later comparison.
    - **Approach (b): run December 12, not carried; closed by the owner December 14** ([result](docs/EDGER_STACK_PUNISHER_COMPARISON.md#result-december-12-2026), run `PS`). Stacking fell (v +0.0287 [+0.0126, +0.0448]) through what looks like spacing, not fewer troops or spell spam, but the match cost is unresolved (d −0.0658 [−0.1097, −0.0220] against −0.05). The owner chose no larger follow-up ([decision](docs/EDGER_STACK_PUNISHER_COMPARISON.md#owner-decision-on-december-14-2026)): it would need about 170 pairs at this run's mean and SD, and the mean already sits past the margin. Nothing is promoted; c3 stays live.
-   - **Twelfth comparison (value-based card use): stopped at its dose screen December 15; next, the owner's decision** ([result](docs/EDGER_CARD_VALUE_COMPARISON.md#dose-screen-result-december-15-2026), run `CV`). No w ∈ {1, 3, 10} brought good casts into deterministic play (pooled 0.015 good casts a game at best, against 0.2). At w = 1 the rollouts kept Arrows and cast them better, but argmax play kept the cheap troops ahead of spells. Both card-use treatments so far (entropy, value) moved the sampled rollouts more than the deterministic child. The owner chooses what comes next. Its population (BC seeds 20260830–20260865, plans r66–r101) is untrained and still fresh; the plans and ledger are in `CV`.
-   - **Sameness (owner, December 3):** after (b), a later comparison targets opening and lane variety directly (for example lane or opening terms), with its own design.
+   - **Twelfth comparison (value-based card use): closed at its screen by the owner on December 19** ([decision](docs/EDGER_CARD_VALUE_COMPARISON.md#owner-decision-on-december-19-2026)). The 36 pairs (BC seeds 20260830–20260865, plans r66–r101 in `CV`) stay untrained until a behaviour is shown to be worth teaching.
+   - **Thirteenth comparison (Arrows trade value, evaluation only): run December 19, label "cast better"** ([result](docs/EDGER_ARROWS_BRANCH_EVALUATION.md#result-december-19-2026), run `AB`). The per-branch effect was +0.111 [+0.079, +0.143] over 36 control children, and the full-suite change +0.026 a game.
+   - **Fourteenth comparison (teaching profitable Arrows selection): stopped at its pilot gate on December 20** ([result](docs/EDGER_ARROWS_TRAINING_COMPARISON.md#pilot-result-december-20-2026); runs `AP` and `AT`).
+     - Stage 1 was "trade better" (T = +0.162 [+0.138, +0.186]).
+     - Stage 2's counterfactual Arrows rows made 0 of 3 pilot children selective. Two spammed Arrows, at about 6 a game and 0.9–1.3 elixir a cast.
+     - The 36 preserved pairs stay untrained.
+   - **The owner closed the spell-training line on December 21** ([decision](docs/EDGER_ARROWS_TRAINING_COMPARISON.md#owner-decision-on-december-21-2026)).
+   - **Fifteenth comparison (opening and lane variety): closed by the owner on December 23 at its predefined fidelity stop** ([result](docs/EDGER_LANE_VARIETY_COMPARISON.md#stage-1-result-december-22-2026), [decision](docs/EDGER_LANE_VARIETY_COMPARISON.md#owner-decision-on-december-23-2026), run `LM`).
+     - Mirror augmentation is not implemented and the pilot is not run. If the line is ever reopened, `train-arm --mirror-augment` must use the corrected observation and behaviour-probability contracts in the design.
+     - The engine is not made mirror-symmetric (a gameplay rule change that would alter every recorded game and c3's play).
+     - No other lane treatment for now. The room in F is in no-threat states, where the lane is worth about +0.009 a branch.
+   - **Sameness (owner's play-test, November 28; asked for again December 3) is still open, with no treatment chosen.** The fifteenth comparison was its design. Training the opening's card, depth and timing was never tested and would need its own design.
+   - **Next: the human-relevant exploitability proposal (owner, December 23), design only.** It asks whether c3's predictability gives an adaptive person repeatable strategic weaknesses. Nothing is implemented, played, trained or launched before the owner approves it.
+   - **Every exclusion stays:** no reward change or trade value in the reward, no entropy or value term, no more reward-weight tuning, no combined entropy and value terms, no runtime sampling and no handcrafted spell override. The runtime and the client do not change.
+   - **Future research direction (owner, December 21): the positive-and-negative counterfactual spell design.** It pairs positive Arrows rows at good opportunities with negative rows at sampled poor casts, reusing the fourteenth comparison's trigger, branch and recording code. It needs its own design, pilot and approval; it is not queued.
    - **(a) More exploration in training.** Raise the V-trace `--entropy-bonus` (default 0.001 in `scripts/edger-v2-training.py`) or sample rollouts at a temperature, so training tries more card and placement choices.
    - **(b) Opponents that punish stacking.** Train against bots that spell clumped troops, so stacking costs reward. The frozen heuristic already casts spells above a damage threshold (`SPELL_THRESHOLD` in `src/ai/botRuntime.js`), and the league mix gives it 20% of games (`scripts/edger-league-core.mjs`); c3's `train-arm` recipe gave it 144 of 768 pairs (above).
    - **(c) Play-time sampling.** Choose by probability, seeded from the match RNG (deterministic and replayable), instead of always taking the top move. It replaces the shipped deterministic-argmax design (`README.md`, `docs/BOT_LEVELS.md`), so shipping it is a separate owner decision; it may cost strength, so it needs the match gates and a determinism/replay test.
@@ -325,6 +414,70 @@
 10. Standardize browser smoke: retain assertion diagnostics, investigate recurrence of iCloud/refetch/watchdog failures, and add group/KILL cleanup to the 120 s watchdog. M6 install/smoke passes; the original October 4 193/196 cause is unconfirmed. Preserve verified outside-iCloud freeze gates.
 
 # Validation
+
+December 23, 2026 (the owner's decision and the local commits). Node v26.13.1, Python `/usr/local/bin/python3`:
+- `PYTHON=/usr/local/bin/python3 npm test` passed 357/357 on the tree committed as `536fe01`.
+- The intermediate commits were tested in `git archive` exports with `node --test` on the Arrows, candidate-campaign and cadence test files: 44/44 (`c3d7af6`), 50/50 (`c572833`) and 54/54 (`98b3f25`), and `python3 -m unittest tests.test_edger_v2_cadence` 37/37 on `98b3f25`.
+- The four code states equal the frozen snapshots: `git read-tree 34087f4`, then `git apply --cached <run>/source.patch` for `AB`, `AP`, `AT` and `LM`; the last equals the working tree.
+- `progress.md` was checked against `34087f4` and against the copy saved before the December 22 accidental deletion. Only superseded lines were dropped (the December 15 pending entries and the December 21 draft bullets); the sameness item was missing from Next Tasks and is restored.
+- Not run: `npm run bot:bench` (Edger unchanged) and `npm run smoke:browser` (no client change).
+
+December 22, 2026 (fifteenth comparison, Stage 1). Node v26.13.1 (arm64, `~/.local/bin`), Python `/usr/local/bin/python3`:
+- `PYTHON=/usr/local/bin/python3 npm test` passed 357/357 (working tree, before the freeze); `node --test tests/edger-lane-mirror.test.js` passed 11/11; `/usr/local/bin/python3 -m unittest tests.test_edger_v2_cadence.MirroredBehaviourProbabilityTest` passed 2/2.
+- In `LM`: `/usr/local/bin/python3 -I make-manifest.py` (37 models, 149 files, `shasum -a 256 -c inputs.sha256` passed); smoke `/usr/local/bin/python3 -I run.py --smoke --manifest smoke/manifest.json --mirror smoke/mirror --analysis-out smoke/analysis` (S-w3-r6, S-w3-r7, S-w10-r8, 12 games each, instruments clean); `/usr/local/bin/python3 -I dryrun.py` passed 17/17; run `/usr/local/bin/python3 -I run.py > runner.log 2>&1` (00:49–04:34 AEDT, 37/37 first attempts, instruments clean, `shasum -a 256 -c FROZEN.txt` passed before and after).
+- Disclosed: two c3 games (heuristic evaluation, games 0–1) were probed while building the instrument, and the tests play c3 on non-plan seeds 12–13. c3 is reported only.
+- Not run: `npm run bot:bench` (Edger unchanged) and `npm run smoke:browser` (no client change).
+
+December 21, 2026 (design review, handoff only). At tick 0 a simple column reversal differed from the original observation in 12 entries for each side. No games, training, run-folder reads, test suite, benchmark or browser smoke during this review.
+
+```sh
+node --input-type=module -e 'import {createProductionEngine} from "./src/sim/productionMatch.js"; import {buildEdgerV2Observation} from "./src/ai/v2/observation.js"; const engine=createProductionEngine(); for(const actor of ["red","blue"]){const {board:b}=buildEdgerV2Observation({engine,actor}); console.log(actor,engine.state.tick,b.filter((v,i)=>v!==b[i+24*(17-2*(Math.floor(i/24)%18))]).length)}'
+git diff --check -- progress.md
+```
+
+December 21, 2026 (the owner's decision and the fifteenth comparison's draft design): docs only. No code changed, nothing was trained, and no games were run.
+- **Reads:** the lane, opener and side reads came from the per-game play records (`stats.playstyle_diagnostics.plays`) of the 111 evaluations `AB/manifest.json` binds, with `~/edge_royale-runs` remapped to `/Volumes/BIWIN/edge_royale/edge_royale-runs`. A scratch script read them under `/usr/local/bin/python3 -I`.
+- **Sizes:** noncentral t (`scipy.stats.nct`) and a normal model for the pilot's strength stop, under `/usr/local/bin/python3 -I`. The 36-pair rows at the −0.05 margin reproduce the fourteenth comparison's table.
+- **Code facts:** read in `src/sim/combat.js`, `src/sim/map.js`, `src/sim/engine.js`, `src/sim/productionMatch.js`, `src/ai/v2/observation.js` and `src/ai/botRuntime.js`.
+- Not run: `npm test`, `npm run bot:bench` and `npm run smoke:browser`. Nothing they cover changed.
+
+December 20, 2026 (fourteenth comparison: Stage 1, Stage 2's code, reproduction of c3, iteration-0 check and pilot). Node v26.13.1 (arm64, `~/.local/bin`), Python `/usr/local/bin/python3`:
+- **Tests** (working tree):
+  - `PYTHON=/usr/local/bin/python3 npm test` passed 346/346 (342/342 before Stage 2);
+  - `node --test tests/edger-arrows-training.test.js` passed 4/4;
+  - `/usr/local/bin/python3 -m pytest -q tests/test_edger_v2_cadence.py` passed 37/37;
+  - `git diff --check` passed.
+- **Stage 1,** in `AP`:
+  - `/usr/local/bin/python3 -I make-manifest.py` ran, and `shasum -a 256 -c inputs.sha256` passed (187 files).
+  - `/usr/local/bin/python3 -I run.py --smoke` passed, and `dryrun.py` gave 18/18.
+  - `/usr/local/bin/python3 -I run.py > runner.log 2>&1` exited 0 (01:07–02:17 local).
+  - Afterwards `shasum -a 256 -c FROZEN.txt` passed (14/14), and `SHA256SUMS` covers 141 files.
+- **Stage 2,** in `AT`:
+  - `AT/source/` equals the working tree in `scripts/`, `src/` and `tests/` (`diff -r`), and `shasum -a 256 -c ../source.sha256` passed (187 files).
+  - `repro/run.sh > run.log 2>&1` exited 0, and `/usr/local/bin/python3 -I check.py` passed.
+  - In `pilot/`:
+    - `/usr/local/bin/python3 -I dryrun.py` gave 22/22.
+    - The smoke ran `prepare.sh`, `prescreen.sh` and `run.sh` with `PILOT_SMOKE=1 PILOT_PARENTS="r9:20260727" PILOT_PAIRS=8 PILOT_ITERATIONS=1 PILOT_EVAL_PAIRS=2` and a scratch `PILOT_DIR`. All exited 0, and a tampered copy was caught.
+    - `shasum -a 256 -c inputs.sha256` passed (31 files).
+    - After `FROZEN.txt`: `./prepare.sh > prepare.log 2>&1` (exit 0), `./prescreen.sh > prescreen.log 2>&1` (exit 0) and `./run.sh > run.log 2>&1` (exit 0).
+    - Afterwards `shasum -a 256 -c FROZEN.txt` passed (13/13), and `shasum -a 256 -c SHA256SUMS` in `AT` passed (5,770 files).
+
+December 19, 2026 (the fourteenth comparison's draft design): docs only. No code changed, nothing was trained and no games were run.
+- **Sizes:** Stage 2 used noncentral t (`scipy.stats.nct`). Stage 1 used a 20,000-draw simulation with `AB`'s branch counts per child. Both ran in a scratch script under `/usr/local/bin/python3 -I`.
+- **Reads:** the spam, opportunity-share, delay and tower-damage reads came from `AB/branches/*.json` and the evaluations `AB/manifest.json` binds (`/usr/local/bin/python3 -I`, inline).
+
+December 19, 2026 (the thirteenth comparison's code checkpoint, pre-freeze checks and run):
+- `PYTHON=/usr/local/bin/python3 npm test` passed 336/336 on Node v26.13.1; `node --test tests/edger-arrows-branch.test.js` passed 7/7; `git diff --check` passed.
+- In `~/edge_royale-runs/20261219-arrows-branch.noindex`:
+  - `bash prepare.sh` gave 27 evaluations of `SL` A-r9 to A-r17 (exit 0). `/usr/local/bin/python3 -I make-manifest.py` produced the manifest, and `shasum -a 256 -c inputs.sha256` passed.
+  - Pre-freeze: `node scripts/edger-v2-cadence-experiment.mjs arrows-branch --own-only …` (from `source/`) reproduced 1,200/1,200 games on each of c3, `CV` A-r6, `PS` A-r42 and A-r9. `/usr/local/bin/python3 -I prefreeze/agreement.py` found 280/280 games with 0 mismatches. `/usr/local/bin/python3 -I run.py --smoke --manifest smoke/manifest.json --branches smoke/branches --analysis-out smoke/analysis` and `/usr/local/bin/python3 -I dryrun.py` (12/12) passed.
+  - The run: `/usr/local/bin/python3 -I run.py > runner.log 2>&1` (exit 0, 02:08–03:07 local; all 37 models on the first attempt).
+  - After the run, `shasum -a 256 -c FROZEN.txt` (22/22) and `shasum -a 256 -c SHA256SUMS` (390/390) passed.
+- The descriptive reads came from `branches/*.json` (`/usr/local/bin/python3 -I`, inline).
+
+December 19, 2026 (the owner's decision on the twelfth comparison and the thirteenth comparison's draft design): docs only. No code changed, nothing was trained and no games were run. The draft's sizing table is a noncentral t computation (`scipy.stats.nct`, `/usr/local/bin/python3 -I`). Its seed-list claim was checked by reading existing evaluation files (seed file `a5d7cadc…`, 200 pairs). `git diff --check` passed.
+
+December 19, 2026. Exploratory review only. In `~/edge_royale-runs/20261219-arrows-review.noindex`, `node checks.mjs > checks.txt` confirmed the screen counts, five Giant plays and five precautionary overlaps. `bash replay.sh > replay.log 2>&1` reproduced all 4,800 action-stream and final-state hashes on Node v26.13.1. `python3 -I summarize.py > analysis.json`, `python3 -I report.py > README.md`, `shasum -a 256 -c SHA256SUMS` and repo `git diff --check` passed. Only the handoff changed in the repo. No training, forced plays or new test suite run.
 
 December 15, 2026. The twelfth comparison's implementation, pre-freeze checks and dose screen (`b77830e`; run `CV` = `~/edge_royale-runs/20261215-card-value.noindex`).
 - `PYTHON=/usr/local/bin/python3 npm test` passed 329/329 on Node v26.13.1.
@@ -687,6 +840,13 @@ November 7, 2026: converter code checkpoint, then preflight, run and frozen anal
 
 # Risks / Notes
 
+- **The thirteenth comparison's "cast better" covers one substituted cast, followed by today's play.** It does not show what a policy trained to cast would gain. Stage 1's placebo (December 20) separated the trade from casting anything: the gain comes from what the cast hits. The 36 control children have now played forced and placebo Arrows games; c3 has also played them, as a reported model.
+- **A 36-pair comparison is underpowered for small gains.** With 36 pairs, a true gain of +0.026 gives "B stronger" with a chance of only 0.31–0.74, depending on the SD. More pairs would need fresh BC seeds and plans beyond the preserved 36.
+- **Most lane "variety" against the suite is not the policy's.** Fixed lane preferences differ between children (16 west, 20 east), five children choose opener lanes by card, and c3's later lanes follow the scripted opponents' side-dependent habit. Pooled or raw lane counts would credit all three; the fifteenth design measures within each child, by the mirror test.
+- **The engine is not mirror-symmetric.** `clampGroundPosition` (`src/sim/nav.js`) tries west offsets first, so a troop and its mirror image slide differently at a bridge corner (pinned in `tests/edger-lane-mirror.test.js`); overlapping troops also separate in an id-set direction, equal targets go to the lower id, a unit on the centre line takes the west bridge, and a centre split sends the smaller half west. On December 22, 2 of 43,200 mirrored replays stayed faithful and 10% changed the winner, so any training that assumes mirrored games end the same is invalid on this engine.
+- **The run folders now live on the external SSD** (`/Volumes/BIWIN/edge_royale/edge_royale-runs/`, December 21). It must be mounted for any run or check that reads them; recorded absolute paths need remapping, with checksums verified at the new path.
+- **The counterfactual-row treatment over-generalised in its pilot.** One row a game, pushing log π(Arrows) up at opportunities, became Arrows spam in two of three children. A spell treatment that only pushes Arrows up may spread the same way, so a new spell design would need a matching push down at poor casts. The pilot's single parents per child cannot say whether spam costs or gains match points.
+- **The recipe already spams in 7 of 36 controls,** so pooled spell guards on one arm alone would fail by baseline.
 - History was rewritten on November 26, 2026. The pre-rewrite history, private details included, survives only locally: the backup in `~/edge_royale-runs/20261126-history-scrub.noindex/`, `CC/repo` and other campaign clones, and this repo's reflog. Never push from those clones or restore old refs to GitHub. Keep AWS identifiers, absolute home paths and other projects' details out of commits: write `~`, and keep AWS values in repository secrets.
 - Since November 20 a promoted Edger may never cast Fireball and may rarely play Giant. The owner accepted this: the strongest legal play is enough. The reported measures make it visible at promotion approval, but no threshold blocks it. The children's play style is measured only against the scripted opponents and live v1, never against humans. The promoted c3 confirms it: in 1,300 non-safety evaluation games it played no Fireball, Giant 0.005 and Arrows 0.016 times per game. On `edger-v2-accumulated` players face a five-troop bot that decides on its own cadence (1–200 ticks) rather than every tick; the owner approved this on November 25, before any human play.
 - The campaign selected the best of 12 runs on 600 selection games each. Its final evaluation used a fresh seed, so the passing gates are not a selection artifact. The selection means themselves (best 0.918) are optimistic for c3.

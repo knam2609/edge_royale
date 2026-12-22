@@ -1,6 +1,8 @@
-# Fifteenth comparison: opening and lane variety — Stage 1 stopped at its fidelity check, returned to the owner (December 22, 2026)
+# Fifteenth comparison: opening and lane variety — closed at its fidelity stop (December 23, 2026)
 
-**Status: Stage 1 done, awaiting the owner.**
+**Status: closed by the owner on December 23, 2026**
+([decision](#owner-decision-on-december-23-2026)), at Stage 1's predefined
+fidelity stop.
 - **December 21, 2026:** the owner approved Stage 1 only, with revisions
   ([decision](#owner-decision-on-december-21-2026)).
 - **December 22, 2026:** the revised Stage 1 was frozen and run on c3 and
@@ -1299,7 +1301,31 @@ Each question has a recommended answer.
    and the counterfactual spell design stays a future direction. The
    findings above are kept for whichever design comes next.
 
+## Owner decision on December 23, 2026
+
+The owner accepted every recommendation above.
+
+1. **The fifteenth comparison is closed at its predefined fidelity stop.**
+   Mirror augmentation (`train-arm --mirror-augment`) is not implemented,
+   and the pilot is not run. Stages 2 and 3 above stay as a record only.
+2. **The engine's mirror symmetry does not change.**
+3. **No other lane treatment is pursued for now.** The owner's play-test
+   weakness behind this comparison (one-dimensional play) is still open. No
+   treatment is chosen for it.
+4. **Unchanged:** spell training stays closed, all 36 fresh pairs (BC seeds
+   20260830–20260865, plans r66–r101 in `CV`) stay untrained and unread,
+   every existing exclusion stays, and c3 stays live.
+5. **The completed work is committed locally** and not pushed. The
+   `lane-mirror` command and its tests stay as evaluation-only tooling.
+
+**Next direction (owner): human-relevant exploitability evaluation.** The
+question is whether c3's predictability creates repeatable strategic
+weaknesses that an adaptive person could use. It is a design-only proposal,
+and it needs its own approval before any code or game.
+
 ## Validation
+
+December 23, 2026 (the owner's decision): docs only.
 
 December 22, 2026 (Stage 1). Node v26.13.1 (arm64, `~/.local/bin`), Python
 `/usr/local/bin/python3`:
