@@ -1312,6 +1312,10 @@ The owner accepted every recommendation above.
 3. **No other lane treatment is pursued for now.** The owner's play-test
    weakness behind this comparison (one-dimensional play) is still open. No
    treatment is chosen for it.
+   - **Reopened later the same day, for one purpose:** the owner asked for a
+     lane-robustness training design, document only
+     ([decision](EDGER_EXPLOITABILITY_EVALUATION.md#owner-decision-after-stage-1-december-23-2026)).
+     Mirror augmentation and this comparison stay closed.
 4. **Unchanged:** spell training stays closed, all 36 fresh pairs (BC seeds
    20260830–20260865, plans r66–r101 in `CV`) stay untrained and unread,
    every existing exclusion stays, and c3 stays live.
