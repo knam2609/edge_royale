@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  PASS_ACTION,
   enumerateLegalCardActions,
   rollDecisionDelayTicks,
   selectBotAction,
@@ -894,16 +895,22 @@ export function actionStreamHash(actions) {
 // Lane mirror (fifteenth comparison, Stage 1,
 // docs/EDGER_LANE_VARIETY_COMPARISON.md; scripts/edger-lane-mirror.mjs),
 // off by default and absent from the result unless requested:
-// - `probe` ({ decision?, finish? }): called with { engine, actor,
+// - `probe` ({ decision?, step?, finish? }): called with { engine, actor,
 //   legalActions, decision, decisionIndex, tick } after each of the
-//   candidate's decisions, and with the engine after the game. It must only
-//   read; the game is unchanged.
+//   candidate's decisions, with { engine } after every engine step, and with
+//   the engine after the game. It must only read; the game is unchanged.
 // - `forcedLaneSwap` ({ decision_index, tick, card_id, x, y, delay_ticks,
 //   state_hash? }): at exactly that decision the model's own choice must be
 //   that troop at that tile with that delay (and the state hash, if given),
 //   or the branch has diverged; the same card is then played on the mirrored
 //   tile (18 - x, same row) with the same delay. Deterministic
 //   learned-cadence games only.
+//
+// Mirrored opponent (exploitability evaluation, Stage 1,
+// docs/EDGER_EXPLOITABILITY_EVALUATION.md; createMirrorOpponent in
+// scripts/edger-exploitability.mjs), off by default: `mirrorOpponent` makes
+// the scripted opponent's choice at the base bot's decision ticks, and the
+// base bot's delay is rolled as before. A `mirror:` id without it is refused.
 export function runEdgerV2CadenceMatch({
   seed,
   candidateActor,
@@ -928,6 +935,7 @@ export function runEdgerV2CadenceMatch({
   forcedArrows = null,
   probe = null,
   forcedLaneSwap = null,
+  mirrorOpponent = null,
 }) {
   assertCadence(cadence);
   assertRewardVersion(rewardVersion);
@@ -983,7 +991,11 @@ export function runEdgerV2CadenceMatch({
   if (punisherBase === null && punishVariant !== null) {
     throw new Error(`a punish variant needs a punish:<base> opponent, not ${opponentBotId}`);
   }
-  const opponentBotBase = punisherBase ?? opponentBotId;
+  if ((mirrorOpponent?.id ?? null) !== (String(opponentBotId).startsWith("mirror:") ? opponentBotId : null) ||
+      (mirrorOpponent && opponentModel)) {
+    throw new Error(`${opponentBotId} and the mirrored opponent ${mirrorOpponent?.id ?? "(none)"} do not match`);
+  }
+  const opponentBotBase = mirrorOpponent?.base ?? punisherBase ?? opponentBotId;
   const punisherVariant = punisherBase === null
     ? null
     : parsePunishVariant(punishVariant ?? DEFAULT_STACK_PUNISHER_VARIANT);
@@ -1361,8 +1373,10 @@ export function runEdgerV2CadenceMatch({
         }
       }
     } else if (!opponentModel && tick >= opponent.nextDecisionTick) {
-      const legalActions = enumerateLegalCardActions({ engine, actor: opponentActor });
-      let selected = null;
+      const legalActions = mirrorOpponent ? [] : enumerateLegalCardActions({ engine, actor: opponentActor });
+      let selected = mirrorOpponent
+        ? mirrorOpponent.decide({ engine, actor: opponentActor, rng: opponent.rng }) ?? PASS_ACTION
+        : null;
       if (punisher) {
         punisher.decisions += 1;
         const cast = selectStackPunisherCast({
@@ -1493,6 +1507,7 @@ export function runEdgerV2CadenceMatch({
       forcedArrowsPending = false;
     }
     playstyleAfterStep(playstyle, engine);
+    probe?.step?.({ engine });
     if (forced) {
       const events = engine.state.replay.events;
       for (; eventCursor < events.length; eventCursor += 1) {
@@ -1578,6 +1593,7 @@ export function runEdgerV2CadenceMatch({
       deployments_by_card: deploymentsByCard,
       playstyle_diagnostics: finishPlaystyle(playstyle),
       ...(punisher ? { punisher } : {}),
+      ...(mirrorOpponent ? { mirror_opponent: { ...mirrorOpponent.stats } } : {}),
       ...(opponentModel
         ? {
             opponent_decisions: opponentModelStats.decisions,

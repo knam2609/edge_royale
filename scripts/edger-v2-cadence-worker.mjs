@@ -19,6 +19,7 @@ import {
   replayMirroredGame,
   uniqueBranches,
 } from "./edger-lane-mirror.mjs";
+import { createMirrorOpponent, createOpponentLog, parseMirrorOpponent } from "./edger-exploitability.mjs";
 import { punishMarginFromRecord } from "./edger-stack-punisher.mjs";
 
 const models = new Map();
@@ -426,6 +427,18 @@ export function runCadenceSpec(spec) {
     // Twelfth comparison: the spell trade weight of a collect spec, if any.
     spellTradeWeight: spec.kind === "collect" ? spec.spell_trade_weight ?? 0 : 0,
   };
+  // Exploitability evaluation (evaluate specs only): the mirrored opponent and
+  // the read-only opponent log.
+  if (spec.kind !== "evaluate" && (parseMirrorOpponent(spec.opponent) !== null || spec.opponent_log)) {
+    throw new Error("mirrored opponents and the opponent log are for evaluate specs only");
+  }
+  const opponentLog = spec.opponent_log === true ? createOpponentLog({ candidateActor: spec.candidate_actor }) : null;
+  if (opponentLog) {
+    matchArgs.probe = opponentLog;
+  }
+  if (opponentModel === null && parseMirrorOpponent(spec.opponent) !== null) {
+    matchArgs.mirrorOpponent = createMirrorOpponent({ opponentId: spec.opponent, edgerBotModel: EDGER_RETIRED_V1_MODEL });
+  }
   // The opportunity log only reads the game, so the rollout is unchanged.
   const match = runEdgerV2CadenceMatch({ ...matchArgs, ...(arrowsBranchRows ? { arrowsOpportunityLog: true } : {}) });
   const arrowsBranch = arrowsBranchRows ? collectArrowsBranch({ matchArgs, rollout: match }) : undefined;
@@ -436,6 +449,7 @@ export function runCadenceSpec(spec) {
     pair_id: spec.pair_id,
     match_index: spec.match_index ?? null,
     ...(opponentModel ? { opponent_model_sha256: spec.opponent_model_sha256 } : {}),
+    ...(opponentLog ? { opponent_log: opponentLog.record } : {}),
   };
   if (spec.kind === "collect") {
     const { header, body } = encodeCadenceEpisode({

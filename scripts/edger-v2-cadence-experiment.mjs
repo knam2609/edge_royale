@@ -46,6 +46,7 @@ import {
   stackPunisherBase,
   stackPunisherId,
 } from "./edger-stack-punisher.mjs";
+import { parseMirrorOpponent } from "./edger-exploitability.mjs";
 import { edgerV2EvaluationScheduleSeeds, edgerV2ReferenceMatchSeeds } from "./edger-v2-evaluation-core.mjs";
 import {
   EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA,
@@ -439,14 +440,17 @@ export function buildCandidateSelectionSeedPlan({
   };
 }
 
+export const EXPLOITABILITY_SEED_PLAN_SCHEMA = "edger_v2_exploitability_seed_plan_v1";
+
 // Evaluation seed sets and the plan schema that carries each: development
 // seeds live in base and per-run plans, reserved confirmation seeds only in
 // the replication plan, and a candidate campaign's selection seeds in their
-// own plan.
+// own plan. The exploitability evaluation's fresh deals have theirs too.
 export const CADENCE_EVALUATION_SEED_SETS = Object.freeze({
   development: "edger_v2_cadence_seed_plan_v1",
   confirmation: "edger_v2_cadence_replication_seed_plan_v1",
   selection: CANDIDATE_SELECTION_SEED_PLAN_SCHEMA,
+  exploitability: EXPLOITABILITY_SEED_PLAN_SCHEMA,
 });
 
 // Every seed array in a plan, keyed by its path (nested replicate plans
@@ -1228,17 +1232,24 @@ async function commandEvaluate(args) {
   // Eleventh comparison: a punish:<base> opponent and its margin.
   const punishMargin = evaluationPunishMargin({ opponent, opponentModelPath, margin: args["punish-margin"] });
   const punishVariant = evaluationPunishVariant({ punishMargin, variant: args["punish-variant"] });
+  // Exploitability evaluation: a mirror:<base> opponent (an unknown base is
+  // refused here) and the read-only opponent log.
+  const mirrorOpponent = opponentModelPath ? null : parseMirrorOpponent(opponent);
+  const opponentLog = args["opponent-log"] === true;
   const specs = pairedSpecs({
     seeds,
     kind: "evaluate",
     modelPath,
     cadence,
     opponentFor: () => opponent,
-    extra: () => (opponentModelPath
-      ? { opponent_model_path: opponentModelPath, opponent_model_sha256: opponentModelSha256 }
-      : punishMargin === null
-        ? {}
-        : { punish_margin: punishMargin, ...(punishVariant === null ? {} : { punish_variant: punishVariant }) }),
+    extra: () => ({
+      ...(opponentLog ? { opponent_log: true } : {}),
+      ...(opponentModelPath
+        ? { opponent_model_path: opponentModelPath, opponent_model_sha256: opponentModelSha256 }
+        : punishMargin === null
+          ? {}
+          : { punish_margin: punishMargin, ...(punishVariant === null ? {} : { punish_variant: punishVariant }) }),
+    }),
   });
   const started = Date.now();
   const results = await runCadenceSpecs(specs, {
@@ -1252,7 +1263,8 @@ async function commandEvaluate(args) {
     repeat.final_state_hash !== results[repeat.spec_id].final_state_hash);
   if (repeatFailures.length > 0 || results.some((result) =>
     result.stats.illegal_attempts > 0 || (result.stats.opponent_illegal_attempts ?? 0) > 0 ||
-    (result.stats.punisher?.illegal_attempts ?? 0) > 0)) {
+    (result.stats.punisher?.illegal_attempts ?? 0) > 0 ||
+    (result.stats.mirror_opponent?.illegal_attempts ?? 0) > 0)) {
     throw new Error("cadence evaluation failed its repeatability or legality check");
   }
   writeJson(required(args, "out"), {
@@ -1265,6 +1277,8 @@ async function commandEvaluate(args) {
     ...(opponentModelPath ? { opponent_model: opponentModelPath, opponent_model_sha256: opponentModelSha256 } : {}),
     ...(punishMargin === null ? {} : { punish_margin: punishMargin }),
     ...(punishVariant === null ? {} : { punish_variant: punishVariant }),
+    ...(mirrorOpponent === null ? {} : { mirror_opponent: mirrorOpponent }),
+    ...(opponentLog ? { opponent_log: true } : {}),
     seeds_file_sha256: sha256File(seedsFile),
     seed_selection: {
       set: seedSet,
