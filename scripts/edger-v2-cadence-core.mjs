@@ -89,6 +89,10 @@ export const EDGER_V2_BOARD_SIZE =
   EDGER_V2_BOARD_HEIGHT * EDGER_V2_BOARD_WIDTH * EDGER_V2_BOARD_CHANNELS;
 
 const PLACEMENTS = EDGER_V2_BOARD_HEIGHT * EDGER_V2_BOARD_WIDTH;
+// Opponent ids that only their wrapper may play (`mirrorOpponent`): mirrored
+// bots (scripts/edger-exploitability.mjs) and lane-pressure bots
+// (scripts/edger-lane-pressure.mjs).
+const WRAPPED_OPPONENT_ID = /^(mirror|press[a-z-]*):/;
 
 function assertCadence(cadence) {
   if (!Object.values(EDGER_V2_CADENCES).includes(cadence)) {
@@ -911,6 +915,8 @@ export function actionStreamHash(actions) {
 // scripts/edger-exploitability.mjs), off by default: `mirrorOpponent` makes
 // the scripted opponent's choice at the base bot's decision ticks, and the
 // base bot's delay is rolled as before. A `mirror:` id without it is refused.
+// The lane-pressure bots (scripts/edger-lane-pressure.mjs) use the same hook;
+// their `press…:` ids are refused without it too.
 export function runEdgerV2CadenceMatch({
   seed,
   candidateActor,
@@ -991,7 +997,7 @@ export function runEdgerV2CadenceMatch({
   if (punisherBase === null && punishVariant !== null) {
     throw new Error(`a punish variant needs a punish:<base> opponent, not ${opponentBotId}`);
   }
-  if ((mirrorOpponent?.id ?? null) !== (String(opponentBotId).startsWith("mirror:") ? opponentBotId : null) ||
+  if ((mirrorOpponent?.id ?? null) !== (WRAPPED_OPPONENT_ID.test(opponentBotId) ? opponentBotId : null) ||
       (mirrorOpponent && opponentModel)) {
     throw new Error(`${opponentBotId} and the mirrored opponent ${mirrorOpponent?.id ?? "(none)"} do not match`);
   }
@@ -1593,7 +1599,7 @@ export function runEdgerV2CadenceMatch({
       deployments_by_card: deploymentsByCard,
       playstyle_diagnostics: finishPlaystyle(playstyle),
       ...(punisher ? { punisher } : {}),
-      ...(mirrorOpponent ? { mirror_opponent: { ...mirrorOpponent.stats } } : {}),
+      ...(mirrorOpponent ? { [mirrorOpponent.statsKey ?? "mirror_opponent"]: { ...mirrorOpponent.stats } } : {}),
       ...(opponentModel
         ? {
             opponent_decisions: opponentModelStats.decisions,

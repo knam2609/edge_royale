@@ -47,6 +47,7 @@ import {
   stackPunisherId,
 } from "./edger-stack-punisher.mjs";
 import { parseMirrorOpponent } from "./edger-exploitability.mjs";
+import { parseLanePressureOpponent } from "./edger-lane-pressure.mjs";
 import { edgerV2EvaluationScheduleSeeds, edgerV2ReferenceMatchSeeds } from "./edger-v2-evaluation-core.mjs";
 import {
   EDGER_V2_PLAYSTYLE_DIAGNOSTICS_SCHEMA,
@@ -441,16 +442,19 @@ export function buildCandidateSelectionSeedPlan({
 }
 
 export const EXPLOITABILITY_SEED_PLAN_SCHEMA = "edger_v2_exploitability_seed_plan_v1";
+export const LANE_ROBUSTNESS_SEED_PLAN_SCHEMA = "edger_v2_lane_robustness_seed_plan_v1";
 
 // Evaluation seed sets and the plan schema that carries each: development
 // seeds live in base and per-run plans, reserved confirmation seeds only in
 // the replication plan, and a candidate campaign's selection seeds in their
-// own plan. The exploitability evaluation's fresh deals have theirs too.
+// own plan. The exploitability evaluation's fresh deals have theirs too, and
+// so do each stage's deals of the lane-robustness comparison.
 export const CADENCE_EVALUATION_SEED_SETS = Object.freeze({
   development: "edger_v2_cadence_seed_plan_v1",
   confirmation: "edger_v2_cadence_replication_seed_plan_v1",
   selection: CANDIDATE_SELECTION_SEED_PLAN_SCHEMA,
   exploitability: EXPLOITABILITY_SEED_PLAN_SCHEMA,
+  lane_robustness: LANE_ROBUSTNESS_SEED_PLAN_SCHEMA,
 });
 
 // Every seed array in a plan, keyed by its path (nested replicate plans
@@ -1236,6 +1240,11 @@ async function commandEvaluate(args) {
   // refused here) and the read-only opponent log.
   const mirrorOpponent = opponentModelPath ? null : parseMirrorOpponent(opponent);
   const opponentLog = args["opponent-log"] === true;
+  // Sixteenth comparison: a lane-pressure opponent (another base is refused
+  // here), its log, and play sampled as in training.
+  const lanePressure = opponentModelPath ? null : parseLanePressureOpponent(opponent);
+  const lanePressureLog = args["lane-pressure-log"] === true;
+  const sampled = args.sampled === true;
   const specs = pairedSpecs({
     seeds,
     kind: "evaluate",
@@ -1244,6 +1253,8 @@ async function commandEvaluate(args) {
     opponentFor: () => opponent,
     extra: () => ({
       ...(opponentLog ? { opponent_log: true } : {}),
+      ...(lanePressureLog ? { lane_pressure_log: true } : {}),
+      ...(sampled ? { sampled: true } : {}),
       ...(opponentModelPath
         ? { opponent_model_path: opponentModelPath, opponent_model_sha256: opponentModelSha256 }
         : punishMargin === null
@@ -1256,7 +1267,8 @@ async function commandEvaluate(args) {
     workers: Number(args.workers ?? 7),
     onResult: progress(`${args.label ?? "evaluate"} ${cadence} vs ${opponent}`),
   });
-  // Deterministic choices: repeating a spec must reproduce its action stream.
+  // Repeating a spec must reproduce its action stream: choices are
+  // deterministic, or sampled from a stream seeded by the match.
   const repeats = await runCadenceSpecs(specs.slice(0, 2), { workers: 2 });
   const repeatFailures = repeats.filter((repeat) =>
     repeat.action_stream_hash !== results[repeat.spec_id].action_stream_hash ||
@@ -1264,7 +1276,8 @@ async function commandEvaluate(args) {
   if (repeatFailures.length > 0 || results.some((result) =>
     result.stats.illegal_attempts > 0 || (result.stats.opponent_illegal_attempts ?? 0) > 0 ||
     (result.stats.punisher?.illegal_attempts ?? 0) > 0 ||
-    (result.stats.mirror_opponent?.illegal_attempts ?? 0) > 0)) {
+    (result.stats.mirror_opponent?.illegal_attempts ?? 0) > 0 ||
+    (result.stats.lane_pressure_opponent?.illegal_attempts ?? 0) > 0)) {
     throw new Error("cadence evaluation failed its repeatability or legality check");
   }
   writeJson(required(args, "out"), {
@@ -1279,6 +1292,9 @@ async function commandEvaluate(args) {
     ...(punishVariant === null ? {} : { punish_variant: punishVariant }),
     ...(mirrorOpponent === null ? {} : { mirror_opponent: mirrorOpponent }),
     ...(opponentLog ? { opponent_log: true } : {}),
+    ...(lanePressure === null ? {} : { lane_pressure_opponent: lanePressure }),
+    ...(lanePressureLog ? { lane_pressure_log: true } : {}),
+    ...(sampled ? { sampled: true, sampling_temperature: 1 } : {}),
     seeds_file_sha256: sha256File(seedsFile),
     seed_selection: {
       set: seedSet,
@@ -1287,7 +1303,7 @@ async function commandEvaluate(args) {
       seeds,
     },
     pairs,
-    deterministic_choices: true,
+    deterministic_choices: !sampled,
     repeat_checked_specs: repeats.length,
     wall_seconds: (Date.now() - started) / 1000,
     summary: summarizeCondition(results),

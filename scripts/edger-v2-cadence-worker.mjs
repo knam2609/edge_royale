@@ -20,6 +20,7 @@ import {
   uniqueBranches,
 } from "./edger-lane-mirror.mjs";
 import { createMirrorOpponent, createOpponentLog, parseMirrorOpponent } from "./edger-exploitability.mjs";
+import { createLanePressureLog, createLanePressureOpponent, parseLanePressureOpponent } from "./edger-lane-pressure.mjs";
 import { punishMarginFromRecord } from "./edger-stack-punisher.mjs";
 
 const models = new Map();
@@ -419,7 +420,7 @@ export function runCadenceSpec(spec) {
     punishMargin: spec.punish_margin === undefined ? null : punishMarginFromRecord(spec.punish_margin),
     // Its variant when not the December 8 punisher.
     punishVariant: spec.punish_variant ?? null,
-    mode: spec.kind === "collect" ? "sample" : "deterministic",
+    mode: spec.kind === "collect" || spec.sampled === true ? "sample" : "deterministic",
     recordRows: spec.kind === "collect",
     probeStride: spec.kind === "probe" ? spec.probe_stride : 0,
     rewardVersion: spec.reward_version ?? EDGER_V2_CADENCE_REWARD_VERSION,
@@ -432,9 +433,21 @@ export function runCadenceSpec(spec) {
   if (spec.kind !== "evaluate" && (parseMirrorOpponent(spec.opponent) !== null || spec.opponent_log)) {
     throw new Error("mirrored opponents and the opponent log are for evaluate specs only");
   }
-  const opponentLog = spec.opponent_log === true ? createOpponentLog({ candidateActor: spec.candidate_actor }) : null;
-  if (opponentLog) {
-    matchArgs.probe = opponentLog;
+  // Sixteenth comparison, Stage 1 (evaluate specs only): sampled play, the
+  // lane-pressure opponents and their log, which includes the opponent log.
+  const lanePressure = opponentModel === null ? parseLanePressureOpponent(spec.opponent) : null;
+  if (spec.kind !== "evaluate" && (lanePressure !== null || spec.lane_pressure_log || spec.sampled)) {
+    throw new Error("lane-pressure opponents, their log and sampled play are for evaluate specs only");
+  }
+  const pressureLog = spec.lane_pressure_log === true ? createLanePressureLog({ candidateActor: spec.candidate_actor }) : null;
+  const opponentLog = pressureLog === null && spec.opponent_log === true
+    ? createOpponentLog({ candidateActor: spec.candidate_actor })
+    : null;
+  if (pressureLog ?? opponentLog) {
+    matchArgs.probe = pressureLog ?? opponentLog;
+  }
+  if (lanePressure !== null) {
+    matchArgs.mirrorOpponent = createLanePressureOpponent({ opponentId: spec.opponent, edgerBotModel: EDGER_RETIRED_V1_MODEL });
   }
   if (opponentModel === null && parseMirrorOpponent(spec.opponent) !== null) {
     matchArgs.mirrorOpponent = createMirrorOpponent({ opponentId: spec.opponent, edgerBotModel: EDGER_RETIRED_V1_MODEL });
@@ -450,6 +463,7 @@ export function runCadenceSpec(spec) {
     match_index: spec.match_index ?? null,
     ...(opponentModel ? { opponent_model_sha256: spec.opponent_model_sha256 } : {}),
     ...(opponentLog ? { opponent_log: opponentLog.record } : {}),
+    ...(pressureLog ? { opponent_log: pressureLog.opponentLog, lane_pressure_log: pressureLog.record } : {}),
   };
   if (spec.kind === "collect") {
     const { header, body } = encodeCadenceEpisode({
