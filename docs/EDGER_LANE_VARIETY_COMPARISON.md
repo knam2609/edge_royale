@@ -1315,7 +1315,9 @@ The owner accepted every recommendation above.
    - **Reopened later the same day, for one purpose:** the owner asked for a
      lane-robustness training design, document only
      ([decision](EDGER_EXPLOITABILITY_EVALUATION.md#owner-decision-after-stage-1-december-23-2026)).
-     Mirror augmentation and this comparison stay closed.
+     Mirror augmentation and this comparison stay closed. That design became
+     the [sixteenth comparison](EDGER_LANE_ROBUSTNESS_COMPARISON.md), closed at
+     its Stage 1 on December 25; lane-training work is paused.
 4. **Unchanged:** spell training stays closed, all 36 fresh pairs (BC seeds
    20260830–20260865, plans r66–r101 in `CV`) stay untrained and unread,
    every existing exclusion stays, and c3 stays live.

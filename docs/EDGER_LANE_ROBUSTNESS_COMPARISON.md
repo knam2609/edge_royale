@@ -1,18 +1,48 @@
-# Sixteenth comparison: training against opposite-lane pressure — stopped at Stage 1 (December 23, 2026)
+# Sixteenth comparison: training against opposite-lane pressure — closed at Stage 1 (December 25, 2026)
 
-**Status: Stage 1 ran on December 23, 2026 and failed three of its five gates
-([result](#stage-1-result-december-23-2026)). The comparison stops and is with
-the owner ([questions](#questions-for-the-owner-after-stage-1)).** The pilot was
-not built or run, nothing was trained, and c3 stays live. It was approved with
-revisions the same day ([decision](#owner-decision-on-december-23-2026)). The 36
-preserved pairs (BC seeds 20260830–20260865, plans r66–r101) stay untrained.
-Only their training-seed values were read, only to avoid them.
+**Status: closed by the owner on December 25, 2026 at its predefined Stage 1
+stopping rule ([decision](#owner-decision-after-stage-1-december-25-2026)).**
+- Stage 1 ran on December 23 and failed three of its five gates
+  ([result](#stage-1-result-december-23-2026)). The pilot was not built or run,
+  and nothing was trained.
+- c3 stays live. Its lane weakness is known and unresolved.
+- **The design's original exposure diagnosis is superseded** by Stage 1. It is
+  kept below and [marked](#superseded-training-never-lines-the-opponent-up-against-the-learners-lane).
+- The 36 preserved pairs (BC seeds 20260830–20260865, plans r66–r101) stay
+  untrained. Only their training-seed values were read, only to avoid them.
+
+The design was approved with revisions on December 23
+([decision](#owner-decision-on-december-23-2026)).
 
 Run `LR` = `<runs>/20261223-lane-robustness.noindex/`. The design as frozen
 before any code is `LR/design/design-frozen.md`; later edits to this file add
-results and do not change a rule. The background figures come from
+results and decisions, mark what is superseded, and do not change a rule. The
+background figures come from
 `<runs>/20261223-lane-robustness-design.noindex/figures.py`, and the power
 figures from `LR/design/power.py`. Neither ran a game.
+
+## Owner decision after Stage 1 (December 25, 2026)
+
+1. **The sixteenth comparison is closed at its predefined Stage 1 stopping
+   rule.** The pilot and Stage 3 are not built or run, and no second setting is
+   tried. Their sections below stay as a record only.
+2. **c3 stays live, and its lane weakness is recorded as known and unresolved.**
+   In shipped play on the live side it scores 0.146 [0.128, 0.164] lower when a
+   scripted bot's habit points at the lane c3 does not open in
+   ([evaluation](EDGER_EXPLOITABILITY_EVALUATION.md#lane)). The cause is not
+   established, and no treatment is chosen.
+3. **Further lane-training work is paused.** Training closer to deterministic
+   gameplay is kept as a future research direction. It needs its own design and
+   approval, and that design is not started.
+4. **Preserved:** all 36 fresh pairs stay untrained, and the pilot's 200 fresh
+   deals (`LR/seeds/stage2-deals.json`) stay unplayed. Every exclusion and
+   promotion gate stays.
+5. **The human play-test stays deferred** until there is a promising candidate
+   to compare with c3.
+6. **The Stage 1 tooling, tests, design, result and this record are committed
+   locally** on `edger-v2-accumulated` and not pushed.
+7. **The original exposure diagnosis is marked as superseded** by the Stage 1
+   findings ([below](#superseded-training-never-lines-the-opponent-up-against-the-learners-lane)).
 
 ## Owner decision on December 23, 2026
 
@@ -96,6 +126,10 @@ the learner. There was no retry, and an independent recomputation agrees.
 
 ## Questions for the owner after Stage 1
 
+Answered December 25, 2026
+([decision](#owner-decision-after-stage-1-december-25-2026)): 1 yes; 2 as
+recommended, with lane training paused and no design started; 3 yes.
+
 1. **Close the sixteenth comparison here?** Recommended: yes. The fixed rule is
    to stop, with no second setting.
 2. **What next for the lane weakness?** Recommended: leave c3 as it is and
@@ -111,7 +145,8 @@ the learner. There was no retry, and an independent recomputation agrees.
 
 ## Summary
 
-This and the sections below are the approved design, kept as it was frozen.
+This and the sections below are the approved design, kept as it was frozen. The
+only later change is that the exposure diagnosis is marked as superseded.
 
 - **The problem.** c3 opens in one lane and mostly stays there. Bots whose
   habit points at its other lane take 0.13 more match points from it than the
@@ -121,8 +156,10 @@ This and the sections below are the approved design, kept as it was frozen.
   it:
   - Training already plays both sides of every deal, so it already shows both
     lane habits equally.
-  - In training the learner samples its moves, and it opens in either lane
-    about half the time. A bot with a fixed habit cannot line up against it.
+  - **Superseded by Stage 1
+    ([why](#superseded-training-never-lines-the-opponent-up-against-the-learners-lane)):**
+    ~~In training the learner samples its moves, and it opens in either lane
+    about half the time. A bot with a fixed habit cannot line up against it.~~
 - **The treatment: opponents that aim at the lane the learner is neglecting.**
   In half of the training pairs, the usual bot re-aims every 30 seconds at the
   lane where the learner has just invested less. The other half stay as they
@@ -165,7 +202,27 @@ This and the sections below are the approved design, kept as it was frozen.
   the gap is +0.134 ± 0.020. In the 12 campaign runs that produced c3 it is
   +0.118 ± 0.046.
 
-### Training never lines the opponent up against the learner's lane
+### Superseded: "Training never lines the opponent up against the learner's lane"
+
+> **Superseded on December 25, 2026 by the
+> [Stage 1 findings](#stage-1-result-december-23-2026). Do not cite this
+> section as the cause of the lane weakness.** This was the draft's exposure
+> diagnosis: because the learner samples in training, no bot is ever set against
+> the lane it is neglecting, so it never learns to defend that lane.
+>
+> | The draft assumed | Stage 1 found |
+> | --- | --- |
+> | Training never lines the bots up against the learner's lane. | It does, by chance. The learner opens on the lane the bot does not favour in about half of the games, and 37% of the ordinary bots' attack arrives in the lane it is neglecting. |
+> | The bots keep a fixed lane habit in training. | Against a sampling learner the habit mostly vanishes: 54% (v1) and 60% (heuristic) of the attack goes left, against 71% and 79% in shipped play. |
+> | So adding that exposure should teach the learner to defend. | Not supported. The learner already scores 0.089 [0.060, 0.117] lower in the games where it opens on the lane the bot does not favour, and still keeps the weakness. More exposure alone is an unlikely cure. |
+>
+> - **How firm this is:** the opening share and the 37% are from the frozen
+>   analysis. The rest is post hoc, and the 0.089 compares different games, not
+>   matched ones.
+> - **What still stands:** the measurements in the table below. Only the
+>   explanation is withdrawn. The real cause is not established.
+
+The draft's text, unchanged:
 
 | | Deterministic play (shipped) | Sampled play (training) |
 | --- | --- | --- |
@@ -238,7 +295,7 @@ the wrapped bot, and half play the plan's bot unchanged.
 
 | Alternative | Why not |
 | --- | --- |
-| Half ordinary bots, half mirrored bots | The records say it changes almost nothing (above). |
+| Half ordinary bots, half mirrored bots | The records say it changes almost nothing (above; that reasoning is [superseded](#superseded-training-never-lines-the-opponent-up-against-the-learners-lane)). |
 | Wrap every opponent | Wrapping every bot cost 0.066 in the eleventh comparison, and it would stop practising the stronger matchup. |
 | Add aggressive, which rushes one lane | It is the best held-out test. Training on it would use that up. |
 | Train closer to deterministic play (lower sampling temperature, or a deterministic first phase) | It targets the mismatch directly, but it changes how every game is collected. It is the natural next idea if Stage 1 fails, with its own design. |
